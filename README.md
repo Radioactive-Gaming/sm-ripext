@@ -28,6 +28,15 @@ A high-performance, asynchronous SourceMod C++ extension that provides HTTP/HTTP
 - **Game:** Team Fortress 2 (or compatible Source engine game)
 - **SourceMod:** 1.12 or newer (32-bit or 64-bit)
 
+## Server Hibernation
+
+**Note:** On games that support server hibernation (such as TF2 and CS:GO), SourceMod's `OnGameFrame` hook stops ticking while the server is hibernating with zero players connected. Because `sm-ripext` polls its `libuv` completion queue on game frames, HTTP request callbacks will remain queued until either a player joins or hibernation is disabled.
+
+If your plugins send HTTP requests while the server is empty (e.g., server status heartbeats, Discord logging on map load, or RCON-triggered API calls), set the following ConVar in your `cfg/server.cfg`:
+```cfg
+sv_hibernate_when_empty 0
+```
+
 ## Installation
 
 1. Download the latest release archive from the [Releases](https://github.com/Radioactive-Gaming/sm-ripext/releases) page.
