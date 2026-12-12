@@ -55,7 +55,7 @@ const std::string HTTPClient::BuildURL(std::string_view endpoint) const
 
 struct curl_slist *HTTPClient::BuildHeaders(const char *acceptTypes, const char *contentType)
 {
-	struct curl_slist *headers = NULL;
+	struct curl_slist *headers = nullptr;
 
 	// Build headers with std::string instead of a fixed 8192-byte stack buffer so long tokens are never truncated
 	std::string acceptHeader = std::string("Accept: ") + acceptTypes;
@@ -75,8 +75,8 @@ struct curl_slist *HTTPClient::BuildHeaders(const char *acceptTypes, const char 
 
 void HTTPClient::Request(const char *method, const char *endpoint, json_t *data, IPluginFunction *callback, cell_t value)
 {
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL)
+	IChangeableForward *forward = forwards->CreateForwardEx(nullptr, ET_Ignore, 3, nullptr, Param_Cell, Param_Cell, Param_String);
+	if (forward == nullptr)
 	{
 		smutils->LogError(myself, "Could not create forward.");
 		return;
@@ -90,7 +90,8 @@ void HTTPClient::Request(const char *method, const char *endpoint, json_t *data,
 		return;
 	}
 
-	const std::string url = this->BuildURL(std::string(endpoint));
+	// Pass std::string_view directly to BuildURL without allocating a temporary std::string
+	const std::string url = this->BuildURL(endpoint);
 	struct curl_slist *headers = this->BuildHeaders("application/json", "application/json");
 	HTTPRequestContext *context = new HTTPRequestContext(std::string(method), url, data, headers, forward, value,
 		this->connectTimeout, this->followLocation ? 5 : 0, this->timeout, this->maxSendSpeed, this->maxRecvSpeed, false, "", "");
@@ -100,8 +101,8 @@ void HTTPClient::Request(const char *method, const char *endpoint, json_t *data,
 
 void HTTPClient::DownloadFile(const char *endpoint, const char *path, IPluginFunction *callback, cell_t value)
 {
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL)
+	IChangeableForward *forward = forwards->CreateForwardEx(nullptr, ET_Ignore, 3, nullptr, Param_Cell, Param_Cell, Param_String);
+	if (forward == nullptr)
 	{
 		smutils->LogError(myself, "Could not create forward.");
 		return;
@@ -115,7 +116,8 @@ void HTTPClient::DownloadFile(const char *endpoint, const char *path, IPluginFun
 		return;
 	}
 
-	const std::string url = this->BuildURL(std::string(endpoint));
+	// Pass std::string_view directly to BuildURL without allocating a temporary std::string
+	const std::string url = this->BuildURL(endpoint);
 	struct curl_slist *headers = this->BuildHeaders("*/*", "application/octet-stream");
 	HTTPFileContext *context = new HTTPFileContext(false, url, std::string(path), headers, forward, value,
 		this->connectTimeout, this->followLocation ? 5 : 0, this->timeout, this->maxSendSpeed, this->maxRecvSpeed, false, "", "");
@@ -125,8 +127,8 @@ void HTTPClient::DownloadFile(const char *endpoint, const char *path, IPluginFun
 
 void HTTPClient::UploadFile(const char *endpoint, const char *path, IPluginFunction *callback, cell_t value)
 {
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL)
+	IChangeableForward *forward = forwards->CreateForwardEx(nullptr, ET_Ignore, 3, nullptr, Param_Cell, Param_Cell, Param_String);
+	if (forward == nullptr)
 	{
 		smutils->LogError(myself, "Could not create forward.");
 		return;
@@ -140,7 +142,8 @@ void HTTPClient::UploadFile(const char *endpoint, const char *path, IPluginFunct
 		return;
 	}
 
-	const std::string url = this->BuildURL(std::string(endpoint));
+	// Pass std::string_view directly to BuildURL without allocating a temporary std::string
+	const std::string url = this->BuildURL(endpoint);
 	struct curl_slist *headers = this->BuildHeaders("*/*", "application/octet-stream");
 	HTTPFileContext *context = new HTTPFileContext(true, url, std::string(path), headers, forward, value,
 		this->connectTimeout, this->followLocation ? 5 : 0, this->timeout, this->maxSendSpeed, this->maxRecvSpeed, false, "", "");

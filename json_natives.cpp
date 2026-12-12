@@ -877,7 +877,7 @@ static cell_t FromString(IPluginContext *pContext, const cell_t *params)
 	char *buffer;
 	pContext->LocalToString(params[1], &buffer);
 
-	size_t flags = (size_t)params[2];
+	size_t flags = static_cast<size_t>(params[2]);
 
 	json_error_t error;
 	json_t *object = json_loads(buffer, flags, &error);
@@ -909,7 +909,7 @@ static cell_t FromFile(IPluginContext *pContext, const cell_t *params)
 	char realpath[PLATFORM_MAX_PATH];
 	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path);
 
-	size_t flags = (size_t)params[2];
+	size_t flags = static_cast<size_t>(params[2]);
 
 	json_error_t error;
 	json_t *object = json_load_file(realpath, flags, &error);
@@ -941,7 +941,7 @@ static cell_t ToString(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	size_t flags = (size_t)params[4];
+	size_t flags = static_cast<size_t>(params[2]);
 
 	char *result = json_dumps(object, flags);
 	if (result == nullptr)
@@ -969,7 +969,7 @@ static cell_t ToFile(IPluginContext *pContext, const cell_t *params)
 	char realpath[PLATFORM_MAX_PATH];
 	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path);
 
-	size_t flags = (size_t)params[3];
+	size_t flags = static_cast<size_t>(params[2]);
 
 	return (json_dump_file(object, realpath, flags) == 0);
 }
