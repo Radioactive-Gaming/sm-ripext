@@ -116,6 +116,11 @@ static cell_t SetClientHeader(IPluginContext *pContext, const cell_t *params)
 	char *name;
 	pContext->LocalToString(params[2], &name);
 
+	if (name[0] == '\0')
+	{
+		return pContext->ThrowNativeError("Header name cannot be empty.");
+	}
+
 	char *value;
 	pContext->LocalToString(params[3], &value);
 

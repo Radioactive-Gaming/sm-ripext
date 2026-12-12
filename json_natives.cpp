@@ -365,6 +365,10 @@ static cell_t SetObjectStringValue(IPluginContext *pContext, const cell_t *param
 	pContext->LocalToString(params[3], &val);
 
 	json_t *value = json_string(val);
+	if (value == nullptr)
+	{
+		return pContext->ThrowNativeError("String value is not valid UTF-8.");
+	}
 
 	return (json_object_set_new(object, key, value) == 0);
 }
@@ -482,6 +486,10 @@ static cell_t GetArrayValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_array_get(object, index);
 	if (value == nullptr)
@@ -515,6 +523,10 @@ static cell_t GetArrayBoolValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_array_get(object, index);
 	if (value == nullptr)
@@ -534,6 +546,10 @@ static cell_t GetArrayFloatValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_array_get(object, index);
 	if (value == nullptr)
@@ -553,6 +569,10 @@ static cell_t GetArrayIntValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_array_get(object, index);
 	if (value == nullptr)
@@ -572,6 +592,10 @@ static cell_t GetArrayInt64Value(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_array_get(object, index);
 	if (value == nullptr)
@@ -596,6 +620,10 @@ static cell_t GetArrayStringValue(IPluginContext *pContext, const cell_t *params
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_array_get(object, index);
 	if (value == nullptr)
@@ -623,6 +651,10 @@ static cell_t IsArrayNullValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_array_get(object, index);
 	if (value == nullptr)
@@ -642,6 +674,10 @@ static cell_t SetArrayValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = GetJSONFromHandle(pContext, params[3]);
 	if (value == nullptr)
@@ -661,6 +697,10 @@ static cell_t SetArrayBoolValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_boolean(params[3]);
 
@@ -676,6 +716,10 @@ static cell_t SetArrayFloatValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_real(sp_ctof(params[3]));
 
@@ -691,6 +735,10 @@ static cell_t SetArrayIntValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_integer(params[3]);
 
@@ -706,6 +754,10 @@ static cell_t SetArrayInt64Value(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	char *val;
 	pContext->LocalToString(params[3], &val);
@@ -724,6 +776,10 @@ static cell_t SetArrayNullValue(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	json_t *value = json_null();
 
@@ -739,11 +795,19 @@ static cell_t SetArrayStringValue(IPluginContext *pContext, const cell_t *params
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	char *val;
 	pContext->LocalToString(params[3], &val);
 
 	json_t *value = json_string(val);
+	if (value == nullptr)
+	{
+		return pContext->ThrowNativeError("String value is not valid UTF-8.");
+	}
 
 	return (json_array_set_new(object, index, value) == 0);
 }
@@ -845,6 +909,10 @@ static cell_t PushArrayStringValue(IPluginContext *pContext, const cell_t *param
 	pContext->LocalToString(params[2], &val);
 
 	json_t *value = json_string(val);
+	if (value == nullptr)
+	{
+		return pContext->ThrowNativeError("String value is not valid UTF-8.");
+	}
 
 	return (json_array_append_new(object, value) == 0);
 }
@@ -858,6 +926,10 @@ static cell_t RemoveFromArray(IPluginContext *pContext, const cell_t *params)
 	}
 
 	int index = params[2];
+	if (index < 0)
+	{
+		return pContext->ThrowNativeError("Array index %d cannot be negative.", index);
+	}
 
 	return (json_array_remove(object, index) == 0);
 }
