@@ -331,7 +331,7 @@ void RipExt::SDK_OnUnload()
 	handlesys->RemoveType(htJSONObjectKeys, myself->GetIdentity());
 }
 
-void AddRequestToQueue(IHTTPContext *context)
+void RipExt::AddRequestToQueue(IHTTPContext *context)
 {
 	// Use C++17 std::scoped_lock for RAII mutex management
 	std::scoped_lock lock(g_RequestQueue);
@@ -339,29 +339,28 @@ void AddRequestToQueue(IHTTPContext *context)
 }
 
 // Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
-void HTTPClientHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void HTTPClientHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
 	delete static_cast<HTTPClient *>(object);
 }
 
-void HTTPRequestHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void HTTPRequestHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
 	delete static_cast<HTTPRequest *>(object);
 }
 
-void HTTPResponseHandler::OnHandleDestroy(HandleType_t /*type*/, void * /*object*/)
+void HTTPResponseHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, [[maybe_unused]] void *object)
 {
 	/* Response objects are automatically cleaned up */
 }
 
-void JSONHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void JSONHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
 	json_decref(static_cast<json_t *>(object));
 }
 
 void JSONObjectKeysHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
-	// Use C++ static_cast without redundant C 'struct' tag
 	delete static_cast<JSONObjectKeys *>(object);
 }
 
