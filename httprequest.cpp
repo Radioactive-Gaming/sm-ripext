@@ -164,12 +164,12 @@ bool HTTPRequest::UseBasicAuth() const
 	return useBasicAuth;
 }
 
-const std::string HTTPRequest::GetUsername() const
+const std::string &HTTPRequest::GetUsername() const
 {
 	return username;
 }
 
-const std::string HTTPRequest::GetPassword() const
+const std::string &HTTPRequest::GetPassword() const
 {
 	return password;
 }

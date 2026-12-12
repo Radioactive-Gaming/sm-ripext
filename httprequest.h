@@ -44,8 +44,8 @@ public:
 	void SetHeader(const char *name, const char *value);
 
 	bool UseBasicAuth() const;
-	const std::string GetUsername() const;
-	const std::string GetPassword() const;
+	const std::string &GetUsername() const;
+	const std::string &GetPassword() const;
 	void SetBasicAuth(const char *username, const char *password);
 
 	int GetConnectTimeout() const;

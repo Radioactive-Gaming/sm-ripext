@@ -39,6 +39,8 @@ LockedQueue<IHTTPContext *> g_CompletedRequestQueue;
 // Track queue sizes atomically so FrameHook() avoids acquiring mutexes on idle server ticks
 std::atomic<size_t> g_PendingRequestCount{0};
 std::atomic<size_t> g_CompletedRequestCount{0};
+// Coalesce uv_async_send() wakeups so we only issue one kernel wakeup per pending batch
+std::atomic<bool> g_PerformScheduled{false};
 
 CURLM *g_Curl = nullptr;
 CURLSH *g_CurlShare = nullptr;
@@ -177,7 +179,9 @@ static void EventLoop(void * /*data*/)
 
 static void AsyncPerformRequests([[maybe_unused]] uv_async_t *handle)
 {
-	// Drain queued requests under a scoped RAII lock
+	// Clear scheduled flag before draining so any concurrent enqueue re-triggers a wakeup
+	g_PerformScheduled.store(false, std::memory_order_release);
+
 	std::scoped_lock lock(g_RequestQueue);
 	while (!g_RequestQueue.Empty())
 	{
@@ -206,8 +210,9 @@ static void AsyncStopLoop(uv_async_t * /*handle*/)
 
 static void FrameHook([[maybe_unused]] bool simulating)
 {
-	// Fast lock-free check so idle server ticks never touch a mutex
-	if (g_PendingRequestCount.load(std::memory_order_acquire) > 0)
+	// Coalesce worker wakeups: only call uv_async_send() once per batch of queued requests
+	if (g_PendingRequestCount.load(std::memory_order_acquire) > 0 &&
+		!g_PerformScheduled.exchange(true, std::memory_order_acq_rel))
 	{
 		uv_async_send(&g_AsyncPerformRequests);
 	}
