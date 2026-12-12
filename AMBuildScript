@@ -40,7 +40,8 @@ class ExtensionConfig(object):
     if builder.options.targets:
       target_archs = builder.options.targets.split(',')
     else:
-      target_archs = ['x86']
+      # Default to both x86 and x86_64 for SourceMod 1.12+, skipping any unavailable toolchain
+      target_archs = ['x86', 'x86_64']
 
     for arch in target_archs:
         try:
@@ -67,7 +68,7 @@ class ExtensionConfig(object):
     if builder.options.sm_path:
       self.sm_root = builder.options.sm_path
     else:
-      self.sm_root = ResolveEnvPath('SOURCEMOD18', 'sourcemod-1.8')
+      self.sm_root = ResolveEnvPath('SOURCEMOD112', 'sourcemod-1.12')
       if not self.sm_root:
         self.sm_root = ResolveEnvPath('SOURCEMOD110', 'sourcemod-1.10')
       if not self.sm_root:
