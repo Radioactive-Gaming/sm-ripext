@@ -35,18 +35,18 @@ const std::string HTTPClient::BuildURL(const std::string &endpoint) const
 struct curl_slist *HTTPClient::BuildHeaders(const char *acceptTypes, const char *contentType)
 {
 	struct curl_slist *headers = NULL;
-	char header[8192];
 
-	snprintf(header, sizeof(header), "Accept: %s", acceptTypes);
-	headers = curl_slist_append(headers, header);
+	// Build headers with std::string instead of a fixed 8192-byte stack buffer so long tokens are never truncated
+	std::string acceptHeader = std::string("Accept: ") + acceptTypes;
+	headers = curl_slist_append(headers, acceptHeader.c_str());
 
-	snprintf(header, sizeof(header), "Content-Type: %s", contentType);
-	headers = curl_slist_append(headers, header);
+	std::string contentTypeHeader = std::string("Content-Type: ") + contentType;
+	headers = curl_slist_append(headers, contentTypeHeader.c_str());
 
 	for (HTTPHeaderMap::iterator iter = this->headers.iter(); !iter.empty(); iter.next())
 	{
-		snprintf(header, sizeof(header), "%s: %s", iter->key.c_str(), iter->value.c_str());
-		headers = curl_slist_append(headers, header);
+		std::string customHeader = std::string(iter->key.c_str()) + ": " + iter->value;
+		headers = curl_slist_append(headers, customHeader.c_str());
 	}
 
 	return headers;
@@ -55,9 +55,17 @@ struct curl_slist *HTTPClient::BuildHeaders(const char *acceptTypes, const char 
 void HTTPClient::Request(const char *method, const char *endpoint, json_t *data, IPluginFunction *callback, cell_t value)
 {
 	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	if (forward == NULL)
 	{
 		smutils->LogError(myself, "Could not create forward.");
+		return;
+	}
+
+	if (!forward->AddFunction(callback))
+	{
+		// Release the allocated forward when binding the callback fails so it does not leak
+		forwards->ReleaseForward(forward);
+		smutils->LogError(myself, "Could not add callback function to forward.");
 		return;
 	}
 
@@ -72,9 +80,17 @@ void HTTPClient::Request(const char *method, const char *endpoint, json_t *data,
 void HTTPClient::DownloadFile(const char *endpoint, const char *path, IPluginFunction *callback, cell_t value)
 {
 	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	if (forward == NULL)
 	{
 		smutils->LogError(myself, "Could not create forward.");
+		return;
+	}
+
+	if (!forward->AddFunction(callback))
+	{
+		// Release the allocated forward when binding the callback fails so it does not leak
+		forwards->ReleaseForward(forward);
+		smutils->LogError(myself, "Could not add callback function to forward.");
 		return;
 	}
 
@@ -89,9 +105,17 @@ void HTTPClient::DownloadFile(const char *endpoint, const char *path, IPluginFun
 void HTTPClient::UploadFile(const char *endpoint, const char *path, IPluginFunction *callback, cell_t value)
 {
 	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	if (forward == NULL)
 	{
 		smutils->LogError(myself, "Could not create forward.");
+		return;
+	}
+
+	if (!forward->AddFunction(callback))
+	{
+		// Release the allocated forward when binding the callback fails so it does not leak
+		forwards->ReleaseForward(forward);
+		smutils->LogError(myself, "Could not add callback function to forward.");
 		return;
 	}
 

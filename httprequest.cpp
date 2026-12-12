@@ -131,12 +131,12 @@ void HTTPRequest::AppendFormParam(const char *name, const char *value)
 struct curl_slist *HTTPRequest::BuildHeaders()
 {
 	struct curl_slist *headers = NULL;
-	char header[8192];
 
+	// Build headers with std::string instead of a fixed 8192-byte stack buffer so long tokens are never truncated
 	for (HTTPHeaderMap::iterator iter = this->headers.iter(); !iter.empty(); iter.next())
 	{
-		snprintf(header, sizeof(header), "%s: %s", iter->key.c_str(), iter->value.c_str());
-		headers = curl_slist_append(headers, header);
+		std::string customHeader = std::string(iter->key.c_str()) + ": " + iter->value;
+		headers = curl_slist_append(headers, customHeader.c_str());
 	}
 
 	return headers;
