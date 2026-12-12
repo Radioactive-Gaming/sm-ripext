@@ -39,14 +39,29 @@ public:
 		uv_mutex_destroy(&mutex);
 	}
 
-	void Lock()
+	// Prevent copying a LockedQueue since uv_mutex_t cannot be safely copied
+	LockedQueue(const LockedQueue &) = delete;
+	LockedQueue &operator=(const LockedQueue &) = delete;
+
+	// Satisfy C++ BasicLockable so std::scoped_lock can manage locking via RAII
+	void lock()
 	{
 		uv_mutex_lock(&mutex);
 	}
 
-	void Unlock()
+	void unlock()
 	{
 		uv_mutex_unlock(&mutex);
+	}
+
+	void Lock()
+	{
+		lock();
+	}
+
+	void Unlock()
+	{
+		unlock();
 	}
 
 	T Pop()

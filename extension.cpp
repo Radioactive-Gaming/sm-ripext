@@ -23,6 +23,7 @@
 #include "httpclient.h"
 #include "httprequest.h"
 #include "queue.h"
+#include <mutex>
 
 // Limit the max processing request per tick
 #define MAX_PROCESS 10
@@ -72,12 +73,14 @@ static void CheckCompletedRequests()
 		CURL *curl = message->easy_handle;
 		curl_multi_remove_handle(g_Curl, curl);
 
-		IHTTPContext *context;
+		IHTTPContext *context = nullptr;
 		curl_easy_getinfo(curl, CURLINFO_PRIVATE, &context);
 
-		g_CompletedRequestQueue.Lock();
-		g_CompletedRequestQueue.Push(context);
-		g_CompletedRequestQueue.Unlock();
+		// Use C++17 std::scoped_lock for RAII mutex management
+		{
+			std::scoped_lock lock(g_CompletedRequestQueue);
+			g_CompletedRequestQueue.Push(context);
+		}
 	}
 }
 
@@ -165,28 +168,22 @@ static void EventLoop(void * /*data*/)
 	uv_run(g_Loop, UV_RUN_DEFAULT);
 }
 
-static void AsyncPerformRequests(uv_async_t * /*handle*/)
+static void AsyncPerformRequests([[maybe_unused]] uv_async_t *handle)
 {
-	g_RequestQueue.Lock();
-	IHTTPContext *context;
-	// Limiter
-	int count = 0;
-
-	while (!g_RequestQueue.Empty() && count < MAX_PROCESS)
+	// Drain queued requests under a scoped RAII lock
+	std::scoped_lock lock(g_RequestQueue);
+	while (!g_RequestQueue.Empty())
 	{
-		context = g_RequestQueue.Pop();
-
-		if (!context->InitCurl())
+		IHTTPContext *context = g_RequestQueue.Pop();
+		if (context->InitCurl())
+		{
+			curl_multi_add_handle(g_Curl, context->curl);
+		}
+		else
 		{
 			delete context;
-			continue;
 		}
-
-		curl_multi_add_handle(g_Curl, context->curl);
-		count++;
 	}
-
-	g_RequestQueue.Unlock();
 }
 
 static void AsyncStopLoop(uv_async_t * /*handle*/)
@@ -199,31 +196,33 @@ static void AsyncStopLoop(uv_async_t * /*handle*/)
 	uv_close((uv_handle_t *)&g_AsyncStopLoop, nullptr);
 }
 
-static void FrameHook(bool /*simulating*/)
+static void FrameHook([[maybe_unused]] bool simulating)
 {
-	// Lock g_RequestQueue before checking Empty() to avoid a data race with the libuv worker thread
-	g_RequestQueue.Lock();
-	bool hasPendingRequests = !g_RequestQueue.Empty();
-	g_RequestQueue.Unlock();
+	// Use C++17 std::scoped_lock to safely check g_RequestQueue without a data race
+	bool hasPendingRequests = false;
+	{
+		std::scoped_lock lock(g_RequestQueue);
+		hasPendingRequests = !g_RequestQueue.Empty();
+	}
 
 	if (hasPendingRequests)
 	{
 		uv_async_send(&g_AsyncPerformRequests);
 	}
 
-	// Drain up to MAX_PROCESS completed requests per game tick without holding the queue lock
-	// while executing SourcePawn completion callbacks
+	// Drain up to MAX_PROCESS completed requests per game tick, releasing the lock before plugin callbacks
 	int count = 0;
 	while (count < MAX_PROCESS)
 	{
-		g_CompletedRequestQueue.Lock();
-		if (g_CompletedRequestQueue.Empty())
+		IHTTPContext *context = nullptr;
 		{
-			g_CompletedRequestQueue.Unlock();
-			break;
+			std::scoped_lock lock(g_CompletedRequestQueue);
+			if (g_CompletedRequestQueue.Empty())
+			{
+				break;
+			}
+			context = g_CompletedRequestQueue.Pop();
 		}
-		IHTTPContext *context = g_CompletedRequestQueue.Pop();
-		g_CompletedRequestQueue.Unlock();
 
 		// Execute plugin callback and free context outside the lock so the libuv thread is never blocked
 		context->OnCompleted();
@@ -231,7 +230,6 @@ static void FrameHook(bool /*simulating*/)
 		count++;
 	}
 }
-
 
 bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
 {
@@ -307,21 +305,23 @@ void RipExt::SDK_OnUnload()
 	}
 	curl_global_cleanup();
 
-	// Drain and free any unstarted requests remaining in g_RequestQueue
-	g_RequestQueue.Lock();
-	while (!g_RequestQueue.Empty())
+	// Drain and free any unstarted requests remaining in g_RequestQueue under a scoped lock
 	{
-		delete g_RequestQueue.Pop();
+		std::scoped_lock lock(g_RequestQueue);
+		while (!g_RequestQueue.Empty())
+		{
+			delete g_RequestQueue.Pop();
+		}
 	}
-	g_RequestQueue.Unlock();
 
-	// Drain and free any finished requests that were not yet delivered to plugins
-	g_CompletedRequestQueue.Lock();
-	while (!g_CompletedRequestQueue.Empty())
+	// Drain and free any finished requests that were not yet delivered to plugins under a scoped lock
 	{
-		delete g_CompletedRequestQueue.Pop();
+		std::scoped_lock lock(g_CompletedRequestQueue);
+		while (!g_CompletedRequestQueue.Empty())
+		{
+			delete g_CompletedRequestQueue.Pop();
+		}
 	}
-	g_CompletedRequestQueue.Unlock();
 
 	// Unregister all extension Handle types
 	handlesys->RemoveType(htHTTPClient, myself->GetIdentity());
@@ -331,11 +331,11 @@ void RipExt::SDK_OnUnload()
 	handlesys->RemoveType(htJSONObjectKeys, myself->GetIdentity());
 }
 
-void RipExt::AddRequestToQueue(IHTTPContext *context)
+void AddRequestToQueue(IHTTPContext *context)
 {
-	g_RequestQueue.Lock();
+	// Use C++17 std::scoped_lock for RAII mutex management
+	std::scoped_lock lock(g_RequestQueue);
 	g_RequestQueue.Push(context);
-	g_RequestQueue.Unlock();
 }
 
 // Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
