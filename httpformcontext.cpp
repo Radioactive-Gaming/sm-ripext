@@ -24,16 +24,38 @@
 static size_t WriteResponseBody(void *body, size_t size, size_t nmemb, void *userdata)
 {
 	size_t total = size * nmemb;
-	// Use C++ static_cast and drop redundant C 'struct' tag
 	auto *response = static_cast<HTTPResponse *>(userdata);
 
-	char *temp = static_cast<char *>(realloc(response->body, response->size + total + 1));
-	if (temp == nullptr)
+	// Guard against integer overflow or responses exceeding MAX_RESPONSE_BODY_SIZE (16 MiB)
+	if (total > MAX_RESPONSE_BODY_SIZE || response->size > MAX_RESPONSE_BODY_SIZE - total)
 	{
 		return 0;
 	}
 
-	response->body = temp;
+	size_t required = response->size + total + 1;
+	if (required > response->capacity)
+	{
+		// Grow buffer geometrically (2x) to avoid O(N^2) realloc/memcpy overhead on large responses
+		size_t newCapacity = response->capacity > 0 ? response->capacity * 2 : 4096;
+		if (newCapacity < required)
+		{
+			newCapacity = required;
+		}
+		if (newCapacity > MAX_RESPONSE_BODY_SIZE + 1)
+		{
+			newCapacity = MAX_RESPONSE_BODY_SIZE + 1;
+		}
+
+		char *temp = static_cast<char *>(realloc(response->body, newCapacity));
+		if (temp == nullptr)
+		{
+			return 0;
+		}
+
+		response->body = temp;
+		response->capacity = newCapacity;
+	}
+
 	memcpy(&(response->body[response->size]), body, total);
 	response->size += total;
 	response->body[response->size] = '\0';
