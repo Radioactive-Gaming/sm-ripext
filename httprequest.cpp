@@ -24,11 +24,9 @@
 #include "httpfilecontext.h"
 #include "httpformcontext.h"
 
-HTTPRequest::HTTPRequest(const std::string &url)
-	: url(url)
+// Construct member std::string directly from std::string_view
+HTTPRequest::HTTPRequest(std::string_view url) : url(url)
 {
-	SetHeader("Accept", "application/json");
-	SetHeader("Content-Type", "application/json");
 }
 
 void HTTPRequest::Perform(const char *method, json_t *data, IChangeableForward *forward, cell_t value)
@@ -93,16 +91,16 @@ const std::string HTTPRequest::BuildURL() const
 
 void HTTPRequest::AppendQueryParam(const char *name, const char *value)
 {
-	if (name == NULL || value == NULL)
+	if (name == nullptr || value == nullptr)
 	{
 		return;
 	}
 
-	// curl_easy_escape accepts NULL for the CURL* handle, avoiding full session allocation per parameter
-	char *escapedName = curl_easy_escape(NULL, name, 0);
-	char *escapedValue = curl_easy_escape(NULL, value, 0);
+	// curl_easy_escape accepts nullptr for the CURL* handle, avoiding full session allocation per parameter
+	char *escapedName = curl_easy_escape(nullptr, name, 0);
+	char *escapedValue = curl_easy_escape(nullptr, value, 0);
 
-	if (escapedName != NULL && escapedValue != NULL)
+	if (escapedName != nullptr && escapedValue != nullptr)
 	{
 		query.append(query.empty() ? "?" : "&");
 		query.append(escapedName);
@@ -116,16 +114,16 @@ void HTTPRequest::AppendQueryParam(const char *name, const char *value)
 
 void HTTPRequest::AppendFormParam(const char *name, const char *value)
 {
-	if (name == NULL || value == NULL)
+	if (name == nullptr || value == nullptr)
 	{
 		return;
 	}
 
-	// curl_easy_escape accepts NULL for the CURL* handle, avoiding full session allocation per parameter
-	char *escapedName = curl_easy_escape(NULL, name, 0);
-	char *escapedValue = curl_easy_escape(NULL, value, 0);
+	// curl_easy_escape accepts nullptr for the CURL* handle, avoiding full session allocation per parameter
+	char *escapedName = curl_easy_escape(nullptr, name, 0);
+	char *escapedValue = curl_easy_escape(nullptr, value, 0);
 
-	if (escapedName != NULL && escapedValue != NULL)
+	if (escapedName != nullptr && escapedValue != nullptr)
 	{
 		formData.append(formData.empty() ? "" : "&");
 		formData.append(escapedName);
@@ -139,7 +137,7 @@ void HTTPRequest::AppendFormParam(const char *name, const char *value)
 
 struct curl_slist *HTTPRequest::BuildHeaders()
 {
-	struct curl_slist *headers = NULL;
+	struct curl_slist *headers = nullptr;
 
 	// Build headers with std::string instead of a fixed 8192-byte stack buffer so long tokens are never truncated
 	for (HTTPHeaderMap::iterator iter = this->headers.iter(); !iter.empty(); iter.next())

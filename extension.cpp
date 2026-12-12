@@ -359,8 +359,10 @@ void JSONHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 	json_decref((json_t *)object);
 }
 
-void JSONObjectKeysHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void JSONObjectKeysHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
-	delete (struct JSONObjectKeys *)object;
+	// Use C++ static_cast without redundant C 'struct' tag
+	delete static_cast<JSONObjectKeys *>(object);
 }
+
 

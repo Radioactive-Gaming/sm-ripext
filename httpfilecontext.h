@@ -23,15 +23,17 @@
 #define SM_RIPEXT_HTTPFILECONTEXT_H_
 
 #include <stdio.h>
+#include <string_view>
 #include "extension.h"
 
 class HTTPFileContext : public IHTTPContext
 {
 public:
-	HTTPFileContext(bool isUpload, const std::string &url, const std::string &path,
+	// Accept std::string_view parameters to avoid unnecessary string copies on construction
+	HTTPFileContext(bool isUpload, std::string_view url, std::string_view path,
 		struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 		long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
-		bool useBasicAuth, const std::string &username, const std::string &password);
+		bool useBasicAuth, std::string_view username, std::string_view password);
 	~HTTPFileContext();
 
 public: // IHTTPContext
@@ -40,7 +42,7 @@ public: // IHTTPContext
 	void OnCompleted() override;
 
 private:
-	FILE *file = NULL;
+	FILE *file = nullptr;
 
 	bool isUpload;
 	const std::string url;

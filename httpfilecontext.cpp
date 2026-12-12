@@ -28,14 +28,16 @@ static size_t IgnoreResponseBody(void * /*body*/, size_t size, size_t nmemb, voi
 	return size * nmemb;
 }
 
-HTTPFileContext::HTTPFileContext(bool isUpload, const std::string &url, const std::string &path,
+// Construct member std::strings directly from std::string_view arguments
+HTTPFileContext::HTTPFileContext(bool isUpload, std::string_view url, std::string_view path,
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 	long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
-	bool useBasicAuth, const std::string &username, const std::string &password)
+	bool useBasicAuth, std::string_view username, std::string_view password)
 	: isUpload(isUpload), url(url), path(path), headers(headers), forward(forward), value(value),
 	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout), maxSendSpeed(maxSendSpeed),
 	maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth), username(username), password(password)
-{}
+{
+}
 
 HTTPFileContext::~HTTPFileContext()
 {
