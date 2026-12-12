@@ -318,6 +318,10 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, [[maybe_unused]] bool lat
 	smutils->AddGameFrameHook(&FrameHook);
 	smutils->BuildPath(Path_SM, caBundlePath, sizeof(caBundlePath), SM_RIPEXT_CA_BUNDLE_PATH);
 
+	// Only pass CURLOPT_CAINFO when the bundled CA file exists; otherwise fall back to OS CA store
+	struct stat caStat;
+	hasCaBundle = (stat(caBundlePath, &caStat) == 0);
+
 	return true;
 }
 

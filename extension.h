@@ -201,6 +201,7 @@ public:
 	void AddRequestToQueue(IHTTPContext *context);
 
 	char caBundlePath[PLATFORM_MAX_PATH];
+	bool hasCaBundle = false;
 };
 
 class HTTPClientHandler : public IHandleTypeDispatch
