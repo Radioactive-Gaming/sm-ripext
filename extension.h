@@ -28,6 +28,7 @@
 #include <sm_stringhashmap.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string_view>
 #include <uv.h>
 #include "smsdk_ext.h"
 
@@ -41,6 +42,70 @@ extern uv_loop_t *g_Loop;
 extern CURLSH *g_CurlShare;
 
 using HTTPHeaderMap = StringHashMap<std::string>;
+
+// Zero-wipe sensitive credential strings using volatile writes so the compiler cannot optimize the wipe away
+inline void SecureClearString(std::string &str)
+{
+	if (!str.empty())
+	{
+		volatile char *ptr = &str[0];
+		for (size_t i = 0; i < str.size(); ++i)
+		{
+			ptr[i] = '\0';
+		}
+		str.clear();
+	}
+}
+
+// Zero-wipe raw heap buffers using volatile writes before calling free()
+inline void SecureClearBuffer(void *ptr, size_t len)
+{
+	if (ptr != nullptr && len > 0)
+	{
+		volatile char *bytes = static_cast<volatile char *>(ptr);
+		for (size_t i = 0; i < len; ++i)
+		{
+			bytes[i] = '\0';
+		}
+	}
+}
+
+// Reject empty paths, leading path separators, drive-letter prefixes, and '..' directory traversal segments
+inline bool IsUnsafeGamePath(std::string_view path)
+{
+	if (path.empty())
+	{
+		return true;
+	}
+
+	// Reject leading path separators or Windows drive-letter prefixes (e.g. "C:\...")
+	if (path.front() == '/' || path.front() == '\\' || (path.size() >= 2 && path[1] == ':'))
+	{
+		return true;
+	}
+
+	size_t pos = 0;
+	while (pos <= path.size())
+	{
+		size_t next = path.find_first_of("/\\", pos);
+		std::string_view segment = (next == std::string_view::npos)
+			? path.substr(pos)
+			: path.substr(pos, next - pos);
+
+		if (segment == "..")
+		{
+			return true;
+		}
+
+		if (next == std::string_view::npos)
+		{
+			break;
+		}
+		pos = next + 1;
+	}
+
+	return false;
+}
 
 class IHTTPContext
 {
@@ -201,6 +266,7 @@ public:
 	void AddRequestToQueue(IHTTPContext *context);
 
 	char caBundlePath[PLATFORM_MAX_PATH];
+	bool hasCaBundle = false;
 };
 
 class HTTPClientHandler : public IHandleTypeDispatch

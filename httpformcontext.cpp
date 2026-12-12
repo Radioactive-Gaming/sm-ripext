@@ -134,6 +134,7 @@ HTTPFormContext::~HTTPFormContext()
 
 	curl_slist_free_all(headers);
 	free(response.body);
+	SecureClearString(password);
 }
 
 bool HTTPFormContext::InitCurl()
@@ -149,11 +150,30 @@ bool HTTPFormContext::InitCurl()
 	{
 		curl_easy_setopt(curl, CURLOPT_SHARE, g_CurlShare);
 	}
+	// Cache DNS entries for 5 minutes and shuffle multi-A/AAAA records across CDN endpoints
+	curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
+	curl_easy_setopt(curl, CURLOPT_DNS_SHUFFLE_ADDRESSES, 1L);
+
+	// Restrict initial and redirected protocols strictly to HTTP/HTTPS to prevent protocol smuggling
+#if LIBCURL_VERSION_NUM >= 0x075500
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
+	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
+#else
+	curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+	curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+#endif
+
+	// Explicitly enforce TLS peer and hostname certificate verification
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+	curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+	if (g_RipExt.hasCaBundle)
+	{
+		curl_easy_setopt(curl, CURLOPT_CAINFO, g_RipExt.caBundlePath);
+	}
 
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 	// Use a 64 KiB receive buffer to reduce write-callback frequency on larger responses
 	curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
-	curl_easy_setopt(curl, CURLOPT_CAINFO, g_RipExt.caBundlePath);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connectTimeout);
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error);
 	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -186,6 +206,8 @@ bool HTTPFormContext::InitCurl()
 	}
 	if (useBasicAuth)
 	{
+		// Never forward Basic Auth credentials to different hosts on HTTP redirects
+		curl_easy_setopt(curl, CURLOPT_UNRESTRICTED_AUTH, 0L);
 		curl_easy_setopt(curl, CURLOPT_USERNAME, username.c_str());
 		curl_easy_setopt(curl, CURLOPT_PASSWORD, password.c_str());
 	}

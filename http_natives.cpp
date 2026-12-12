@@ -74,6 +74,46 @@ static IChangeableForward *CreateCompletionForward(IPluginContext *pContext, cel
 	return forward;
 }
 
+// Validate HTTP header field names per RFC 9110 (non-empty token without whitespace, colons, or control chars)
+static bool IsValidHeaderName(const char *name)
+{
+	if (name == nullptr || name[0] == '\0')
+	{
+		return false;
+	}
+
+	for (const char *p = name; *p != '\0'; ++p)
+	{
+		unsigned char ch = static_cast<unsigned char>(*p);
+		if (ch <= 0x20 || ch >= 0x7F || ch == ':')
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+// Reject CR/LF control characters in header values to prevent HTTP header injection (CRLF smuggling)
+static bool IsValidHeaderValue(const char *value)
+{
+	if (value == nullptr)
+	{
+		return false;
+	}
+
+	for (const char *p = value; *p != '\0'; ++p)
+	{
+		unsigned char ch = static_cast<unsigned char>(*p);
+		if (ch == '\r' || ch == '\n' || (ch < 0x20 && ch != '\t') || ch == 0x7F)
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
 static cell_t CreateClient(IPluginContext *pContext, const cell_t *params)
 {
 	char *baseURL;
@@ -115,14 +155,17 @@ static cell_t SetClientHeader(IPluginContext *pContext, const cell_t *params)
 
 	char *name;
 	pContext->LocalToString(params[2], &name);
-
-	if (name[0] == '\0')
+	if (!IsValidHeaderName(name))
 	{
-		return pContext->ThrowNativeError("Header name cannot be empty.");
+		return pContext->ThrowNativeError("Invalid HTTP header name.");
 	}
 
 	char *value;
 	pContext->LocalToString(params[3], &value);
+	if (!IsValidHeaderValue(value))
+	{
+		return pContext->ThrowNativeError("Invalid HTTP header value.");
+	}
 
 	client->SetHeader(name, value);
 
@@ -632,10 +675,9 @@ static cell_t SetRequestHeader(IPluginContext *pContext, const cell_t *params)
 
 	char *name;
 	pContext->LocalToString(params[2], &name);
-
-	if (name[0] == '\0')
+	if (!IsValidHeaderName(name))
 	{
-		return pContext->ThrowNativeError("Header name cannot be empty.");
+		return pContext->ThrowNativeError("Invalid HTTP header name.");
 	}
 
 	char value[8192];
@@ -647,6 +689,11 @@ static cell_t SetRequestHeader(IPluginContext *pContext, const cell_t *params)
 		{
 			return 0;
 		}
+	}
+
+	if (!IsValidHeaderValue(value))
+	{
+		return pContext->ThrowNativeError("Invalid HTTP header value.");
 	}
 
 	request->SetHeader(name, value);

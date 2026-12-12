@@ -29,6 +29,7 @@ class HTTPRequest
 public:
 	// Accept std::string_view so C-string and std::string callers avoid temporary allocations
 	HTTPRequest(std::string_view url);
+	~HTTPRequest();
 
 	void Perform(const char *method, json_t *data, IChangeableForward *forward, cell_t value);
 	void DownloadFile(const char *path, IChangeableForward *forward, cell_t value);
