@@ -188,9 +188,14 @@ static void AsyncPerformRequests(uv_async_t *handle)
 	g_RequestQueue.Unlock();
 }
 
-static void AsyncStopLoop(uv_async_t *handle)
+static void AsyncStopLoop(uv_async_t * /*handle*/)
 {
-	uv_stop(g_Loop);
+	// Stop the timeout timer and close all persistent libuv handles so uv_run() can exit cleanly
+	// once all close callbacks have completed (preventing UV_EBUSY in uv_loop_close)
+	uv_timer_stop(&g_Timeout);
+	uv_close((uv_handle_t *)&g_Timeout, NULL);
+	uv_close((uv_handle_t *)&g_AsyncPerformRequests, NULL);
+	uv_close((uv_handle_t *)&g_AsyncStopLoop, NULL);
 }
 
 static void FrameHook(bool /*simulating*/)
@@ -281,11 +286,19 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool late)
 
 void RipExt::SDK_OnUnload()
 {
-	uv_async_send(&g_AsyncStopLoop);
-	uv_thread_join(&g_Thread);
-	uv_loop_close(g_Loop);
+	// Remove the game frame hook first so no new async signals or completion callbacks run during shutdown
+	smutils->RemoveGameFrameHook(&FrameHook);
 
-	// Pass g_Curl (CURLM *) directly rather than &g_Curl (CURLM **), which caused UB/crash on unload
+	// Signal the libuv worker thread to close all handles and exit uv_run() naturally
+	if (g_Loop != NULL)
+	{
+		uv_async_send(&g_AsyncStopLoop);
+		uv_thread_join(&g_Thread);
+		uv_loop_close(g_Loop);
+		g_Loop = NULL;
+	}
+
+	// Clean up libcurl multi handle and global state
 	if (g_Curl != NULL)
 	{
 		curl_multi_cleanup(g_Curl);
@@ -293,13 +306,28 @@ void RipExt::SDK_OnUnload()
 	}
 	curl_global_cleanup();
 
+	// Drain and free any unstarted requests remaining in g_RequestQueue
+	g_RequestQueue.Lock();
+	while (!g_RequestQueue.Empty())
+	{
+		delete g_RequestQueue.Pop();
+	}
+	g_RequestQueue.Unlock();
+
+	// Drain and free any finished requests that were not yet delivered to plugins
+	g_CompletedRequestQueue.Lock();
+	while (!g_CompletedRequestQueue.Empty())
+	{
+		delete g_CompletedRequestQueue.Pop();
+	}
+	g_CompletedRequestQueue.Unlock();
+
+	// Unregister all extension Handle types
 	handlesys->RemoveType(htHTTPClient, myself->GetIdentity());
 	handlesys->RemoveType(htHTTPRequest, myself->GetIdentity());
 	handlesys->RemoveType(htHTTPResponse, myself->GetIdentity());
 	handlesys->RemoveType(htJSON, myself->GetIdentity());
 	handlesys->RemoveType(htJSONObjectKeys, myself->GetIdentity());
-
-	smutils->RemoveGameFrameHook(&FrameHook);
 }
 
 void RipExt::AddRequestToQueue(IHTTPContext *context)
