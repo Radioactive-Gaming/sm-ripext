@@ -55,8 +55,11 @@ jobs:
         run: |
           mkdir build && cd build
           perl ../curl/scripts/mk-ca-bundle.pl
-          python3 ../configure.py --enable-optimize --targets=${{ matrix.target-archs }} \
-            ${{ github.ref == 'refs/heads/sm-1.12' && '--breakpad-dump --symbol-files' || '' }}
+          BREAKPAD_FLAGS=""
+          if [ "${GITHUB_REF}" = "refs/heads/sm-1.12" ] && [ -n "${BREAKPAD_SYMBOL_SERVER}" ]; then
+            BREAKPAD_FLAGS="--breakpad-dump --symbol-files"
+          fi
+          python3 ../configure.py --enable-optimize --targets=${{ matrix.target-archs }} ${BREAKPAD_FLAGS}
           ambuild
 
       - name: Package & Publish on Tag
