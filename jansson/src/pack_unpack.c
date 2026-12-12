@@ -173,7 +173,15 @@ static char *read_string(scanner_t *s, va_list *ap, const char *purpose, size_t 
         next_token(s);
 
         if (token(s) == '#') {
-            length = va_arg(*ap, int);
+            int len = va_arg(*ap, int);
+            if (len < 0) {
+                set_error(s, "<args>", json_error_invalid_argument,
+                          "Invalid length for %s: %d", purpose, len);
+                s->has_error = 1;
+                length = 0;
+            } else {
+                length = (size_t)len;
+            }
         } else if (token(s) == '%') {
             length = va_arg(*ap, size_t);
         } else {
@@ -258,7 +266,7 @@ static json_t *pack_object(scanner_t *s, va_list *ap) {
         if (s->has_error)
             json_decref(value);
 
-        if (!s->has_error && json_object_set_new_nocheck(object, key, value)) {
+        if (!s->has_error && json_object_setn_new_nocheck(object, key, len, value)) {
             set_error(s, "<internal>", json_error_out_of_memory,
                       "Unable to add key \"%s\"", key);
             s->has_error = 1;
@@ -460,9 +468,10 @@ static json_t *pack(scanner_t *s, va_list *ap) {
     }
 }
 
-static int unpack(scanner_t *s, json_t *root, va_list *ap);
+static int unpack(scanner_t *s, json_t *root, va_list *ap, const char *key);
 
-static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
+static int unpack_object(scanner_t *s, json_t *root, va_list *ap,
+                         const char *parent_key) {
     int ret = -1;
     int strict = 0;
     int gotopt = 0;
@@ -480,14 +489,16 @@ static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
     }
 
     if (root && !json_is_object(root)) {
-        set_error(s, "<validation>", json_error_wrong_type, "Expected object, got %s",
-                  type_name(root));
+        set_error(s, "<validation>", json_error_wrong_type, "Expected object, got %s%s%s",
+                  type_name(root), parent_key ? " for key " : "",
+                  parent_key ? parent_key : "");
         goto out;
     }
     next_token(s);
 
     while (token(s) != '}') {
         const char *key;
+        size_t key_len;
         json_t *value;
         int opt = 0;
 
@@ -521,6 +532,7 @@ static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
             set_error(s, "<args>", json_error_null_value, "NULL object key");
             goto out;
         }
+        key_len = strlen(key);
 
         next_token(s);
 
@@ -533,7 +545,7 @@ static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
             /* skipping */
             value = NULL;
         } else {
-            value = json_object_get(root, key);
+            value = json_object_getn(root, key, key_len);
             if (!value && !opt) {
                 set_error(s, "<validation>", json_error_item_not_found,
                           "Object item not found: %s", key);
@@ -541,10 +553,10 @@ static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
             }
         }
 
-        if (unpack(s, value, ap))
+        if (unpack(s, value, ap, key))
             goto out;
 
-        hashtable_set(&key_set, key, json_null());
+        hashtable_set(&key_set, key, key_len, json_null());
         next_token(s);
     }
 
@@ -554,6 +566,7 @@ static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
     if (root && strict == 1) {
         /* We need to check that all non optional items have been parsed */
         const char *key;
+        size_t key_len;
         /* keys_res is 1 for uninitialized, 0 for success, -1 for error. */
         int keys_res = 1;
         strbuffer_t unrecognized_keys;
@@ -561,8 +574,8 @@ static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
         long unpacked = 0;
 
         if (gotopt || json_object_size(root) != key_set.size) {
-            json_object_foreach(root, key, value) {
-                if (!hashtable_get(&key_set, key)) {
+            json_object_keylen_foreach(root, key, key_len, value) {
+                if (!hashtable_get(&key_set, key, key_len)) {
                     unpacked++;
 
                     /* Save unrecognized keys for the error message */
@@ -574,7 +587,7 @@ static int unpack_object(scanner_t *s, json_t *root, va_list *ap) {
 
                     if (!keys_res)
                         keys_res =
-                            strbuffer_append_bytes(&unrecognized_keys, key, strlen(key));
+                            strbuffer_append_bytes(&unrecognized_keys, key, key_len);
                 }
             }
         }
@@ -594,13 +607,14 @@ out:
     return ret;
 }
 
-static int unpack_array(scanner_t *s, json_t *root, va_list *ap) {
+static int unpack_array(scanner_t *s, json_t *root, va_list *ap, const char *parent_key) {
     size_t i = 0;
     int strict = 0;
 
     if (root && !json_is_array(root)) {
-        set_error(s, "<validation>", json_error_wrong_type, "Expected array, got %s",
-                  type_name(root));
+        set_error(s, "<validation>", json_error_wrong_type, "Expected array, got %s%s%s",
+                  type_name(root), parent_key ? " for key " : "",
+                  parent_key ? parent_key : "");
         return -1;
     }
     next_token(s);
@@ -645,7 +659,7 @@ static int unpack_array(scanner_t *s, json_t *root, va_list *ap) {
             }
         }
 
-        if (unpack(s, value, ap))
+        if (unpack(s, value, ap, NULL))
             return -1;
 
         next_token(s);
@@ -665,18 +679,19 @@ static int unpack_array(scanner_t *s, json_t *root, va_list *ap) {
     return 0;
 }
 
-static int unpack(scanner_t *s, json_t *root, va_list *ap) {
+static int unpack(scanner_t *s, json_t *root, va_list *ap, const char *key) {
     switch (token(s)) {
         case '{':
-            return unpack_object(s, root, ap);
+            return unpack_object(s, root, ap, key);
 
         case '[':
-            return unpack_array(s, root, ap);
+            return unpack_array(s, root, ap, key);
 
         case 's':
             if (root && !json_is_string(root)) {
                 set_error(s, "<validation>", json_error_wrong_type,
-                          "Expected string, got %s", type_name(root));
+                          "Expected string, got %s%s%s", type_name(root),
+                          key ? " for key " : "", key ? key : "");
                 return -1;
             }
 
@@ -713,7 +728,8 @@ static int unpack(scanner_t *s, json_t *root, va_list *ap) {
         case 'i':
             if (root && !json_is_integer(root)) {
                 set_error(s, "<validation>", json_error_wrong_type,
-                          "Expected integer, got %s", type_name(root));
+                          "Expected integer, got %s%s%s", type_name(root),
+                          key ? " for key " : "", key ? key : "");
                 return -1;
             }
 
@@ -728,7 +744,8 @@ static int unpack(scanner_t *s, json_t *root, va_list *ap) {
         case 'I':
             if (root && !json_is_integer(root)) {
                 set_error(s, "<validation>", json_error_wrong_type,
-                          "Expected integer, got %s", type_name(root));
+                          "Expected integer, got %s%s%s", type_name(root),
+                          key ? " for key " : "", key ? key : "");
                 return -1;
             }
 
@@ -743,7 +760,8 @@ static int unpack(scanner_t *s, json_t *root, va_list *ap) {
         case 'b':
             if (root && !json_is_boolean(root)) {
                 set_error(s, "<validation>", json_error_wrong_type,
-                          "Expected true or false, got %s", type_name(root));
+                          "Expected true or false, got %s%s%s", type_name(root),
+                          key ? " for key " : "", key ? key : "");
                 return -1;
             }
 
@@ -758,7 +776,8 @@ static int unpack(scanner_t *s, json_t *root, va_list *ap) {
         case 'f':
             if (root && !json_is_real(root)) {
                 set_error(s, "<validation>", json_error_wrong_type,
-                          "Expected real, got %s", type_name(root));
+                          "Expected real, got %s%s%s", type_name(root),
+                          key ? " for key " : "", key ? key : "");
                 return -1;
             }
 
@@ -773,7 +792,8 @@ static int unpack(scanner_t *s, json_t *root, va_list *ap) {
         case 'F':
             if (root && !json_is_number(root)) {
                 set_error(s, "<validation>", json_error_wrong_type,
-                          "Expected real or integer, got %s", type_name(root));
+                          "Expected real or integer, got %s%s%s", type_name(root),
+                          key ? " for key " : "", key ? key : "");
                 return -1;
             }
 
@@ -803,7 +823,8 @@ static int unpack(scanner_t *s, json_t *root, va_list *ap) {
             /* Never assign, just validate */
             if (root && !json_is_null(root)) {
                 set_error(s, "<validation>", json_error_wrong_type,
-                          "Expected null, got %s", type_name(root));
+                          "Expected null, got %s%s%s", type_name(root),
+                          key ? " for key " : "", key ? key : "");
                 return -1;
             }
             return 0;
@@ -895,7 +916,7 @@ int json_vunpack_ex(json_t *root, json_error_t *error, size_t flags, const char 
     next_token(&s);
 
     va_copy(ap_copy, ap);
-    if (unpack(&s, root, &ap_copy)) {
+    if (unpack(&s, root, &ap_copy, NULL)) {
         va_end(ap_copy);
         return -1;
     }

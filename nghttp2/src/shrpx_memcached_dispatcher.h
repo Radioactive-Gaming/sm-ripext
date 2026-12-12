@@ -29,13 +29,22 @@
 
 #include <memory>
 #include <random>
+#include <expected>
 
 #include <ev.h>
 
-#include <openssl/ssl.h>
+#include "ssl_compat.h"
+
+#ifdef NGHTTP2_OPENSSL_IS_WOLFSSL
+#  include <wolfssl/options.h>
+#  include <wolfssl/openssl/ssl.h>
+#else // !NGHTTP2_OPENSSL_IS_WOLFSSL
+#  include <openssl/ssl.h>
+#endif // !NGHTTP2_OPENSSL_IS_WOLFSSL
 
 #include "memchunk.h"
 #include "network.h"
+#include "errors.h"
 
 using namespace nghttp2;
 
@@ -47,11 +56,11 @@ class MemcachedConnection;
 class MemcachedDispatcher {
 public:
   MemcachedDispatcher(const Address *addr, struct ev_loop *loop,
-                      SSL_CTX *ssl_ctx, const StringRef &sni_name,
+                      SSL_CTX *ssl_ctx, std::string_view sni_name,
                       MemchunkPool *mcpool, std::mt19937 &gen);
   ~MemcachedDispatcher();
 
-  int add_request(std::unique_ptr<MemcachedRequest> req);
+  std::expected<void, Error> add_request(std::unique_ptr<MemcachedRequest> req);
 
 private:
   struct ev_loop *loop_;

@@ -27,21 +27,46 @@
 
 #include "shrpx.h"
 
+#include <vector>
+#include <array>
+#include <expected>
+
+#include "shrpx_connection_handler.h"
+#ifdef ENABLE_HTTP3
+#  include "shrpx_quic.h"
+#endif // defined(ENABLE_HTTP3)
+#include "errors.h"
+
+using namespace nghttp2;
+
 namespace shrpx {
 
 class ConnectionHandler;
 
 struct WorkerProcessConfig {
-  // IPC socket to read event from master process
+  // IPC socket to read event from main process
   int ipc_fd;
+  // IPC socket to tell that a worker process is ready for service.
+  int ready_ipc_fd;
   // IPv4 or UNIX domain socket, or -1 if not used
   int server_fd;
   // IPv6 socket, or -1 if not used
   int server_fd6;
+#ifdef ENABLE_HTTP3
+  // Worker IDs for the new worker process.
+  std::vector<WorkerID> worker_ids;
+  // IPC socket to read forwarded QUIC UDP datagram from the current
+  // worker process.
+  int quic_ipc_fd;
+  // Lingering worker processes which were created before this worker
+  // process to forward QUIC UDP datagram during reload.
+  std::vector<QUICLingeringWorkerProcess> quic_lingering_worker_processes;
+#endif // defined(ENABLE_HTTP3)
 };
 
-int worker_process_event_loop(WorkerProcessConfig *wpconf);
+std::expected<void, Error>
+worker_process_event_loop(WorkerProcessConfig *wpconf);
 
 } // namespace shrpx
 
-#endif // SHRPX_WORKER_PROCESS_H
+#endif // !defined(SHRPX_WORKER_PROCESS_H)

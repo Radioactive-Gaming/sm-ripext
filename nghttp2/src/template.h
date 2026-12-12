@@ -27,6 +27,7 @@
 
 #include "nghttp2_config.h"
 
+#include <cstdint>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -37,18 +38,22 @@
 #include <algorithm>
 #include <ostream>
 #include <utility>
+#include <span>
+#include <string_view>
+#include <compare>
+#include <type_traits>
+#include <print>
 
 namespace nghttp2 {
 
-// std::forward is constexpr since C++14
-template <typename... T>
-constexpr std::array<
-    typename std::decay<typename std::common_type<T...>::type>::type,
-    sizeof...(T)>
-make_array(T &&... t) {
-  return std::array<
-      typename std::decay<typename std::common_type<T...>::type>::type,
-      sizeof...(T)>{{std::forward<T>(t)...}};
+template <std::integral T>
+[[nodiscard]] constexpr auto as_unsigned(T n) noexcept {
+  return static_cast<std::make_unsigned_t<T>>(n);
+}
+
+template <std::unsigned_integral T>
+[[nodiscard]] constexpr auto as_signed(T n) noexcept {
+  return static_cast<std::make_signed_t<T>>(n);
 }
 
 template <typename T, size_t N> constexpr size_t array_size(T (&)[N]) {
@@ -59,21 +64,25 @@ template <typename T, size_t N> constexpr size_t str_size(T (&)[N]) {
   return N - 1;
 }
 
-// inspired by <http://blog.korfuri.fr/post/go-defer-in-cpp/>, but our
-// template can take functions returning other than void.
-template <typename F, typename... T> struct Defer {
-  Defer(F &&f, T &&... t)
-      : f(std::bind(std::forward<F>(f), std::forward<T>(t)...)) {}
-  Defer(Defer &&o) noexcept : f(std::move(o.f)) {}
+template <std::invocable F> struct Defer {
+  using Invocable = std::decay_t<F>;
+
+  template <typename G>
+  [[nodiscard]] explicit Defer(G &&g) noexcept(
+    std::is_nothrow_constructible_v<Invocable, G &&>)
+    : f{std::forward<G>(g)} {}
   ~Defer() { f(); }
 
-  using ResultType = typename std::result_of<typename std::decay<F>::type(
-      typename std::decay<T>::type...)>::type;
-  std::function<ResultType()> f;
+  Defer(Defer &&o) = delete;
+  Defer(const Defer &) = delete;
+  Defer &operator=(const Defer &) = delete;
+  Defer &operator=(Defer &&) = delete;
+
+  Invocable f;
 };
 
-template <typename F, typename... T> Defer<F, T...> defer(F &&f, T &&... t) {
-  return Defer<F, T...>(std::forward<F>(f), std::forward<T>(t)...);
+template <std::invocable F> [[nodiscard]] Defer<std::decay_t<F>> defer(F &&f) {
+  return Defer<std::decay_t<F>>(std::forward<F>(f));
 }
 
 template <typename T, typename F> bool test_flags(T t, F flags) {
@@ -84,15 +93,15 @@ template <typename T, typename F> bool test_flags(T t, F flags) {
 // T *dlnext, which point to previous element and next element in the
 // list respectively.
 template <typename T> struct DList {
-  DList() : head(nullptr), tail(nullptr), len(0) {}
+  DList() noexcept = default;
 
   DList(const DList &) = delete;
   DList &operator=(const DList &) = delete;
 
   DList(DList &&other) noexcept
-      : head{std::exchange(other.head, nullptr)},
-        tail{std::exchange(other.tail, nullptr)},
-        len{std::exchange(other.len, 0)} {}
+    : head{std::exchange(other.head, nullptr)},
+      tail{std::exchange(other.tail, nullptr)},
+      len{std::exchange(other.len, 0)} {}
 
   DList &operator=(DList &&other) noexcept {
     if (this == &other) {
@@ -122,14 +131,12 @@ template <typename T> struct DList {
     auto n = t->dlnext;
     if (p) {
       p->dlnext = n;
-    }
-    if (head == t) {
+    } else {
       head = n;
     }
     if (n) {
       n->dlprev = p;
-    }
-    if (tail == t) {
+    } else {
       tail = p;
     }
     t->dlprev = t->dlnext = nullptr;
@@ -139,8 +146,8 @@ template <typename T> struct DList {
 
   size_t size() const { return len; }
 
-  T *head, *tail;
-  size_t len;
+  T *head{}, *tail{};
+  size_t len{};
 };
 
 template <typename T> void dlist_delete_all(DList<T> &dl) {
@@ -153,67 +160,41 @@ template <typename T> void dlist_delete_all(DList<T> &dl) {
 
 // User-defined literals for K, M, and G (powers of 1024)
 
-constexpr unsigned long long operator"" _k(unsigned long long k) {
+[[nodiscard]] constexpr unsigned long long
+operator""_k(unsigned long long k) noexcept {
   return k * 1024;
 }
 
-constexpr unsigned long long operator"" _m(unsigned long long m) {
+[[nodiscard]] constexpr unsigned long long
+operator""_m(unsigned long long m) noexcept {
   return m * 1024 * 1024;
 }
 
-constexpr unsigned long long operator"" _g(unsigned long long g) {
+[[nodiscard]] constexpr unsigned long long
+operator""_g(unsigned long long g) noexcept {
   return g * 1024 * 1024 * 1024;
 }
 
 // User-defined literals for time, converted into double in seconds
 
 // hours
-constexpr double operator"" _h(unsigned long long h) { return h * 60 * 60; }
+[[nodiscard]] constexpr double operator""_h(unsigned long long h) noexcept {
+  return static_cast<double>(h * 60 * 60);
+}
 
 // minutes
-constexpr double operator"" _min(unsigned long long min) { return min * 60; }
+[[nodiscard]] constexpr double operator""_min(unsigned long long min) noexcept {
+  return static_cast<double>(min * 60);
+}
 
 // seconds
-constexpr double operator"" _s(unsigned long long s) { return s; }
+[[nodiscard]] constexpr double operator""_s(unsigned long long s) noexcept {
+  return static_cast<double>(s);
+}
 
 // milliseconds
-constexpr double operator"" _ms(unsigned long long ms) { return ms / 1000.; }
-
-// Returns a copy of NULL-terminated string [first, last).
-template <typename InputIt>
-std::unique_ptr<char[]> strcopy(InputIt first, InputIt last) {
-  auto res = std::make_unique<char[]>(last - first + 1);
-  *std::copy(first, last, res.get()) = '\0';
-  return res;
-}
-
-// Returns a copy of NULL-terminated string |val|.
-inline std::unique_ptr<char[]> strcopy(const char *val) {
-  return strcopy(val, val + strlen(val));
-}
-
-inline std::unique_ptr<char[]> strcopy(const char *val, size_t n) {
-  return strcopy(val, val + n);
-}
-
-// Returns a copy of val.c_str().
-inline std::unique_ptr<char[]> strcopy(const std::string &val) {
-  return strcopy(std::begin(val), std::end(val));
-}
-
-inline std::unique_ptr<char[]> strcopy(const std::unique_ptr<char[]> &val) {
-  if (!val) {
-    return nullptr;
-  }
-  return strcopy(val.get());
-}
-
-inline std::unique_ptr<char[]> strcopy(const std::unique_ptr<char[]> &val,
-                                       size_t n) {
-  if (!val) {
-    return nullptr;
-  }
-  return strcopy(val.get(), val.get() + n);
+[[nodiscard]] constexpr double operator""_ms(unsigned long long ms) noexcept {
+  return static_cast<double>(ms) / 1000.;
 }
 
 // ImmutableString represents string that is immutable unlike
@@ -228,33 +209,48 @@ public:
   using allocator_type = std::allocator<char>;
   using size_type = std::allocator_traits<allocator_type>::size_type;
   using difference_type =
-      std::allocator_traits<allocator_type>::difference_type;
+    std::allocator_traits<allocator_type>::difference_type;
   using const_reference = const value_type &;
   using const_pointer = const value_type *;
   using const_iterator = const_pointer;
   using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-  ImmutableString() : len(0), base("") {}
-  ImmutableString(const char *s, size_t slen)
-      : len(slen), base(copystr(s, s + len)) {}
-  explicit ImmutableString(const char *s)
-      : len(strlen(s)), base(copystr(s, s + len)) {}
-  explicit ImmutableString(const std::string &s)
-      : len(s.size()), base(copystr(std::begin(s), std::end(s))) {}
-  template <typename InputIt>
-  ImmutableString(InputIt first, InputIt last)
-      : len(std::distance(first, last)), base(copystr(first, last)) {}
-  ImmutableString(const ImmutableString &other)
-      : len(other.len), base(copystr(std::begin(other), std::end(other))) {}
-  ImmutableString(ImmutableString &&other) noexcept
-      : len{std::exchange(other.len, 0)}, base{std::exchange(other.base, "")} {}
-  ~ImmutableString() {
+  constexpr ImmutableString() noexcept = default;
+
+  constexpr ImmutableString(const char *s, size_t slen)
+    : len(slen), base(copystr(s, s + len)) {}
+
+  constexpr explicit ImmutableString(const char *s)
+    : len(traits_type::length(s)), base(copystr(s, s + len)) {}
+
+  ImmutableString(std::nullptr_t) = delete;
+
+  template <std::ranges::sized_range R>
+  requires(std::is_same_v<std::ranges::range_value_t<R>, value_type> &&
+           !std::is_same_v<std::remove_cvref_t<R>, ImmutableString> &&
+           !std::is_array_v<std::remove_cvref_t<R>>)
+  constexpr explicit ImmutableString(R &&r)
+    : len(std::ranges::size(r)), base(copystr(std::forward<R>(r))) {}
+
+  template <std::forward_iterator I>
+  requires(std::is_same_v<std::iter_value_t<I>, value_type>)
+  constexpr ImmutableString(I first, I last)
+    : len(as_unsigned(std::ranges::distance(first, last))),
+      base(copystr(std::move(first), std::move(last))) {}
+
+  constexpr ImmutableString(const ImmutableString &other)
+    : len(other.len), base(copystr(other)) {}
+
+  constexpr ImmutableString(ImmutableString &&other) noexcept
+    : len{std::exchange(other.len, 0)}, base{std::exchange(other.base, "")} {}
+
+  constexpr ~ImmutableString() {
     if (len) {
       delete[] base;
     }
   }
 
-  ImmutableString &operator=(const ImmutableString &other) {
+  constexpr ImmutableString &operator=(const ImmutableString &other) {
     if (this == &other) {
       return *this;
     }
@@ -262,10 +258,10 @@ public:
       delete[] base;
     }
     len = other.len;
-    base = copystr(std::begin(other), std::end(other));
+    base = copystr(other);
     return *this;
   }
-  ImmutableString &operator=(ImmutableString &&other) noexcept {
+  constexpr ImmutableString &operator=(ImmutableString &&other) noexcept {
     if (this == &other) {
       return *this;
     }
@@ -277,90 +273,62 @@ public:
     return *this;
   }
 
-  template <size_t N> static ImmutableString from_lit(const char (&s)[N]) {
-    return ImmutableString(s, N - 1);
-  }
+  constexpr const_iterator begin() const noexcept { return base; }
+  constexpr const_iterator cbegin() const noexcept { return base; }
 
-  const_iterator begin() const { return base; };
-  const_iterator cbegin() const { return base; };
+  constexpr const_iterator end() const noexcept { return base + len; }
+  constexpr const_iterator cend() const noexcept { return base + len; }
 
-  const_iterator end() const { return base + len; };
-  const_iterator cend() const { return base + len; };
-
-  const_reverse_iterator rbegin() const {
+  constexpr const_reverse_iterator rbegin() const noexcept {
     return const_reverse_iterator{base + len};
   }
-  const_reverse_iterator crbegin() const {
+  constexpr const_reverse_iterator crbegin() const noexcept {
     return const_reverse_iterator{base + len};
   }
 
-  const_reverse_iterator rend() const { return const_reverse_iterator{base}; }
-  const_reverse_iterator crend() const { return const_reverse_iterator{base}; }
+  constexpr const_reverse_iterator rend() const noexcept {
+    return const_reverse_iterator{base};
+  }
+  constexpr const_reverse_iterator crend() const noexcept {
+    return const_reverse_iterator{base};
+  }
 
-  const char *c_str() const { return base; }
-  size_type size() const { return len; }
-  bool empty() const { return len == 0; }
-  const_reference operator[](size_type pos) const { return *(base + pos); }
+  constexpr const_pointer c_str() const noexcept { return base; }
+  constexpr const_pointer data() const noexcept { return base; }
+  constexpr size_type size() const noexcept { return len; }
+  constexpr bool empty() const noexcept { return len == 0; }
+  constexpr const_reference operator[](size_type pos) const noexcept {
+    return *(base + pos);
+  }
 
 private:
-  template <typename InputIt> const char *copystr(InputIt first, InputIt last) {
-    if (first == last) {
+  template <std::forward_iterator I>
+  constexpr const char *copystr(I first, I last) {
+    auto len = static_cast<size_t>(std::ranges::distance(first, last));
+    if (len == 0) {
       return "";
     }
-    auto res = new char[std::distance(first, last) + 1];
-    *std::copy(first, last, res) = '\0';
+    auto res = new char[len + 1];
+    *std::ranges::copy(first, last, res).out = '\0';
     return res;
   }
 
-  size_type len;
-  const char *base;
+  template <std::ranges::forward_range R>
+  requires(!std::is_array_v<std::remove_cvref_t<R>>)
+  constexpr const char *copystr(R &&r) {
+    return copystr(std::ranges::begin(r), std::ranges::end(r));
+  }
+
+  size_type len{};
+  const char *base{""};
 };
 
 inline bool operator==(const ImmutableString &lhs, const ImmutableString &rhs) {
-  return lhs.size() == rhs.size() &&
-         std::equal(std::begin(lhs), std::end(lhs), std::begin(rhs));
-}
-
-inline bool operator==(const ImmutableString &lhs, const std::string &rhs) {
-  return lhs.size() == rhs.size() &&
-         std::equal(std::begin(lhs), std::end(lhs), std::begin(rhs));
-}
-
-inline bool operator==(const std::string &lhs, const ImmutableString &rhs) {
-  return rhs == lhs;
-}
-
-inline bool operator==(const ImmutableString &lhs, const char *rhs) {
-  return lhs.size() == strlen(rhs) &&
-         std::equal(std::begin(lhs), std::end(lhs), rhs);
-}
-
-inline bool operator==(const char *lhs, const ImmutableString &rhs) {
-  return rhs == lhs;
-}
-
-inline bool operator!=(const ImmutableString &lhs, const ImmutableString &rhs) {
-  return !(lhs == rhs);
-}
-
-inline bool operator!=(const ImmutableString &lhs, const std::string &rhs) {
-  return !(lhs == rhs);
-}
-
-inline bool operator!=(const std::string &lhs, const ImmutableString &rhs) {
-  return !(rhs == lhs);
-}
-
-inline bool operator!=(const ImmutableString &lhs, const char *rhs) {
-  return !(lhs == rhs);
-}
-
-inline bool operator!=(const char *lhs, const ImmutableString &rhs) {
-  return !(rhs == lhs);
+  return std::ranges::equal(lhs, rhs);
 }
 
 inline std::ostream &operator<<(std::ostream &o, const ImmutableString &s) {
-  return o.write(s.c_str(), s.size());
+  return o.write(s.c_str(), static_cast<std::streamsize>(s.size()));
 }
 
 inline std::string &operator+=(std::string &lhs, const ImmutableString &rhs) {
@@ -368,150 +336,62 @@ inline std::string &operator+=(std::string &lhs, const ImmutableString &rhs) {
   return lhs;
 }
 
-// StringRef is a reference to a string owned by something else.  So
-// it behaves like simple string, but it does not own pointer.  When
-// it is default constructed, it has empty string.  You can freely
-// copy or move around this struct, but never free its pointer.  str()
-// function can be used to export the content as std::string.
-class StringRef {
-public:
-  using traits_type = std::char_traits<char>;
-  using value_type = traits_type::char_type;
-  using allocator_type = std::allocator<char>;
-  using size_type = std::allocator_traits<allocator_type>::size_type;
-  using difference_type =
-      std::allocator_traits<allocator_type>::difference_type;
-  using const_reference = const value_type &;
-  using const_pointer = const value_type *;
-  using const_iterator = const_pointer;
-  using const_reverse_iterator = std::reverse_iterator<const_iterator>;
-
-  constexpr StringRef() : base(""), len(0) {}
-  explicit StringRef(const std::string &s) : base(s.c_str()), len(s.size()) {}
-  explicit StringRef(const ImmutableString &s)
-      : base(s.c_str()), len(s.size()) {}
-  explicit StringRef(const char *s) : base(s), len(strlen(s)) {}
-  constexpr StringRef(const char *s, size_t n) : base(s), len(n) {}
-  template <typename CharT>
-  constexpr StringRef(const CharT *s, size_t n)
-      : base(reinterpret_cast<const char *>(s)), len(n) {}
-  template <typename InputIt>
-  StringRef(InputIt first, InputIt last)
-      : base(reinterpret_cast<const char *>(&*first)),
-        len(std::distance(first, last)) {}
-  template <typename InputIt>
-  StringRef(InputIt *first, InputIt *last)
-      : base(reinterpret_cast<const char *>(first)),
-        len(std::distance(first, last)) {}
-  template <typename CharT, size_t N>
-  constexpr static StringRef from_lit(const CharT (&s)[N]) {
-    return StringRef{s, N - 1};
-  }
-  static StringRef from_maybe_nullptr(const char *s) {
-    if (s == nullptr) {
-      return StringRef();
-    }
-
-    return StringRef(s);
-  }
-
-  constexpr const_iterator begin() const { return base; };
-  constexpr const_iterator cbegin() const { return base; };
-
-  constexpr const_iterator end() const { return base + len; };
-  constexpr const_iterator cend() const { return base + len; };
-
-  const_reverse_iterator rbegin() const {
-    return const_reverse_iterator{base + len};
-  }
-  const_reverse_iterator crbegin() const {
-    return const_reverse_iterator{base + len};
-  }
-
-  const_reverse_iterator rend() const { return const_reverse_iterator{base}; }
-  const_reverse_iterator crend() const { return const_reverse_iterator{base}; }
-
-  constexpr const char *c_str() const { return base; }
-  constexpr size_type size() const { return len; }
-  constexpr bool empty() const { return len == 0; }
-  constexpr const_reference operator[](size_type pos) const {
-    return *(base + pos);
-  }
-
-  std::string str() const { return std::string(base, len); }
-  const uint8_t *byte() const {
-    return reinterpret_cast<const uint8_t *>(base);
-  }
-
-private:
-  const char *base;
-  size_type len;
-};
-
-inline bool operator==(const StringRef &lhs, const StringRef &rhs) {
-  return lhs.size() == rhs.size() &&
-         std::equal(std::begin(lhs), std::end(lhs), std::begin(rhs));
+inline bool operator==(const ImmutableString &lhs, std::string_view rhs) {
+  return std::ranges::equal(lhs, rhs);
 }
 
-inline bool operator==(const StringRef &lhs, const std::string &rhs) {
-  return lhs.size() == rhs.size() &&
-         std::equal(std::begin(lhs), std::end(lhs), std::begin(rhs));
+inline std::strong_ordering operator<=>(const ImmutableString &lhs,
+                                        const ImmutableString &rhs) noexcept {
+  return std::string_view{lhs.data(), lhs.size()} <=>
+         std::string_view{rhs.data(), rhs.size()};
 }
 
-inline bool operator==(const std::string &lhs, const StringRef &rhs) {
-  return rhs == lhs;
+constexpr ImmutableString operator""_is(const char *str, size_t len) {
+  return {str, len};
 }
 
-inline bool operator==(const StringRef &lhs, const char *rhs) {
-  return lhs.size() == strlen(rhs) &&
-         std::equal(std::begin(lhs), std::end(lhs), rhs);
+template <typename T, std::size_t N>
+[[nodiscard]] auto as_uint8_span(std::span<T, N> s) noexcept {
+  return std::span<const uint8_t, N == std::dynamic_extent ? std::dynamic_extent
+                                                           : N * sizeof(T)>{
+    reinterpret_cast<const uint8_t *>(s.data()), s.size_bytes()};
 }
 
-inline bool operator==(const StringRef &lhs, const ImmutableString &rhs) {
-  return lhs.size() == rhs.size() &&
-         std::equal(std::begin(lhs), std::end(lhs), std::begin(rhs));
+template <typename T, std::size_t N>
+[[nodiscard]] auto as_writable_uint8_span(std::span<T, N> s) noexcept {
+  return std::span<uint8_t, N == std::dynamic_extent ? std::dynamic_extent
+                                                     : N * sizeof(T)>{
+    reinterpret_cast<uint8_t *>(s.data()), s.size_bytes()};
 }
 
-inline bool operator==(const ImmutableString &lhs, const StringRef &rhs) {
-  return rhs == lhs;
+template <typename R>
+requires(std::ranges::contiguous_range<R> && std::ranges::sized_range<R> &&
+         std::ranges::borrowed_range<R> &&
+         !std::is_array_v<std::remove_cvref_t<R>> &&
+         sizeof(std::ranges::range_value_t<R>) ==
+           sizeof(std::string_view::value_type))
+[[nodiscard]] std::string_view as_string_view(R &&r) {
+  return std::string_view{
+    reinterpret_cast<std::string_view::const_pointer>(std::ranges::data(r)),
+    std::ranges::size(r)};
 }
 
-inline bool operator==(const char *lhs, const StringRef &rhs) {
-  return rhs == lhs;
+// Returns std::string_view over a given range [|first|, |last|).
+template <std::contiguous_iterator I>
+requires(sizeof(std::iter_value_t<I>) == sizeof(std::string_view::value_type))
+[[nodiscard]] std::string_view as_string_view(I first, I last) {
+  return std::string_view{
+    reinterpret_cast<std::string_view::const_pointer>(std::to_address(first)),
+    static_cast<size_t>(std::ranges::distance(first, last))};
 }
 
-inline bool operator!=(const StringRef &lhs, const StringRef &rhs) {
-  return !(lhs == rhs);
-}
-
-inline bool operator!=(const StringRef &lhs, const std::string &rhs) {
-  return !(lhs == rhs);
-}
-
-inline bool operator!=(const std::string &lhs, const StringRef &rhs) {
-  return !(rhs == lhs);
-}
-
-inline bool operator!=(const StringRef &lhs, const char *rhs) {
-  return !(lhs == rhs);
-}
-
-inline bool operator!=(const char *lhs, const StringRef &rhs) {
-  return !(rhs == lhs);
-}
-
-inline bool operator<(const StringRef &lhs, const StringRef &rhs) {
-  return std::lexicographical_compare(std::begin(lhs), std::end(lhs),
-                                      std::begin(rhs), std::end(rhs));
-}
-
-inline std::ostream &operator<<(std::ostream &o, const StringRef &s) {
-  return o.write(s.c_str(), s.size());
-}
-
-inline std::string &operator+=(std::string &lhs, const StringRef &rhs) {
-  lhs.append(rhs.c_str(), rhs.size());
-  return lhs;
+// Returns std::string_view over a given range [|first|, |first| + |n|).
+template <std::contiguous_iterator I>
+requires(sizeof(std::iter_value_t<I>) == sizeof(std::string_view::value_type))
+[[nodiscard]] std::string_view as_string_view(I first, size_t n) {
+  return std::string_view{
+    reinterpret_cast<std::string_view::const_pointer>(std::to_address(first)),
+    n};
 }
 
 inline int run_app(std::function<int(int, char **)> app, int argc,
@@ -521,7 +401,7 @@ inline int run_app(std::function<int(int, char **)> app, int argc,
   } catch (const std::bad_alloc &) {
     fputs("Out of memory\n", stderr);
   } catch (const std::exception &x) {
-    fprintf(stderr, "Caught %s:\n%s\n", typeid(x).name(), x.what());
+    std::println(stderr, "Caught {}:\n{}", typeid(x).name(), x.what());
   } catch (...) {
     fputs("Unknown exception caught\n", stderr);
   }
@@ -530,19 +410,4 @@ inline int run_app(std::function<int(int, char **)> app, int argc,
 
 } // namespace nghttp2
 
-namespace std {
-template <> struct hash<nghttp2::StringRef> {
-  std::size_t operator()(const nghttp2::StringRef &s) const noexcept {
-    // 32 bit FNV-1a:
-    // https://tools.ietf.org/html/draft-eastlake-fnv-16#section-6.1.1
-    uint32_t h = 2166136261u;
-    for (auto c : s) {
-      h ^= static_cast<uint8_t>(c);
-      h += (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24);
-    }
-    return h;
-  }
-};
-} // namespace std
-
-#endif // TEMPLATE_H
+#endif // !defined(TEMPLATE_H)

@@ -31,10 +31,9 @@
 #include <cstdlib>
 #ifdef HAVE_SYS_TIME_H
 #  include <sys/time.h>
-#endif // HAVE_SYS_TIME_H
+#endif // defined(HAVE_SYS_TIME_H)
 #include <poll.h>
 
-#include <map>
 #include <chrono>
 
 #include <nghttp2/nghttp2.h>
@@ -66,7 +65,7 @@ int verbose_error_callback(nghttp2_session *session, int lib_error_code,
 // Returns difference between |a| and |b| in milliseconds, assuming
 // |a| is more recent than |b|.
 template <typename TimePoint>
-std::chrono::milliseconds time_delta(const TimePoint &a, const TimePoint &b) {
+std::chrono::milliseconds time_delta(TimePoint a, TimePoint b) {
   return std::chrono::duration_cast<std::chrono::milliseconds>(a - b);
 }
 
@@ -90,9 +89,6 @@ void set_color_output(bool f);
 // used.
 void set_output(FILE *file);
 
-ssize_t deflate_data(uint8_t *out, size_t outlen, const uint8_t *in,
-                     size_t inlen);
-
 } // namespace nghttp2
 
-#endif // APP_HELPER_H
+#endif // !defined(APP_HELPER_H)

@@ -27,309 +27,313 @@
 
 #include <string.h>
 #include <assert.h>
+#include <stdio.h>
 
 #include "nghttp2_helper.h"
 
-#define INITIAL_TABLE_LENGTH 256
+#define NGHTTP2_INITIAL_HASHBITS 4
 
-int nghttp2_map_init(nghttp2_map *map, nghttp2_mem *mem) {
-  map->mem = mem;
-  map->tablelen = INITIAL_TABLE_LENGTH;
-  map->table =
-      nghttp2_mem_calloc(mem, map->tablelen, sizeof(nghttp2_map_bucket));
-  if (map->table == NULL) {
-    return NGHTTP2_ERR_NOMEM;
-  }
-
-  map->size = 0;
-
-  return 0;
+void nghttp2_map_init(nghttp2_map *map, uint64_t seed, nghttp2_mem *mem) {
+  *map = (nghttp2_map){
+    .mem = mem,
+    .seed = seed,
+  };
 }
 
 void nghttp2_map_free(nghttp2_map *map) {
-  size_t i;
-  nghttp2_map_bucket *bkt;
-
   if (!map) {
     return;
   }
 
-  for (i = 0; i < map->tablelen; ++i) {
-    bkt = &map->table[i];
-    if (bkt->ksl) {
-      nghttp2_ksl_free(bkt->ksl);
-      nghttp2_mem_free(map->mem, bkt->ksl);
-    }
-  }
-
-  nghttp2_mem_free(map->mem, map->table);
+  nghttp2_mem_free(map->mem, map->keys);
 }
 
-void nghttp2_map_each_free(nghttp2_map *map,
-                           int (*func)(nghttp2_map_entry *entry, void *ptr),
-                           void *ptr) {
-  uint32_t i;
-  nghttp2_map_bucket *bkt;
-  nghttp2_ksl_it it;
-
-  for (i = 0; i < map->tablelen; ++i) {
-    bkt = &map->table[i];
-
-    if (bkt->ptr) {
-      func(bkt->ptr, ptr);
-      bkt->ptr = NULL;
-      assert(bkt->ksl == NULL || nghttp2_ksl_len(bkt->ksl) == 0);
-      continue;
-    }
-
-    if (bkt->ksl) {
-      for (it = nghttp2_ksl_begin(bkt->ksl); !nghttp2_ksl_it_end(&it);
-           nghttp2_ksl_it_next(&it)) {
-        func(nghttp2_ksl_it_get(&it), ptr);
-      }
-
-      nghttp2_ksl_free(bkt->ksl);
-      nghttp2_mem_free(map->mem, bkt->ksl);
-      bkt->ksl = NULL;
-    }
-  }
-}
-
-int nghttp2_map_each(nghttp2_map *map,
-                     int (*func)(nghttp2_map_entry *entry, void *ptr),
+int nghttp2_map_each(const nghttp2_map *map, int (*func)(void *data, void *ptr),
                      void *ptr) {
   int rv;
-  uint32_t i;
-  nghttp2_map_bucket *bkt;
-  nghttp2_ksl_it it;
+  size_t i;
+  size_t tablelen;
 
-  for (i = 0; i < map->tablelen; ++i) {
-    bkt = &map->table[i];
-
-    if (bkt->ptr) {
-      rv = func(bkt->ptr, ptr);
-      if (rv != 0) {
-        return rv;
-      }
-      assert(bkt->ksl == NULL || nghttp2_ksl_len(bkt->ksl) == 0);
-      continue;
-    }
-
-    if (bkt->ksl) {
-      for (it = nghttp2_ksl_begin(bkt->ksl); !nghttp2_ksl_it_end(&it);
-           nghttp2_ksl_it_next(&it)) {
-        rv = func(nghttp2_ksl_it_get(&it), ptr);
-        if (rv != 0) {
-          return rv;
-        }
-      }
-    }
-  }
-  return 0;
-}
-
-void nghttp2_map_entry_init(nghttp2_map_entry *entry, key_type key) {
-  entry->key = key;
-  entry->next = NULL;
-}
-
-/* FNV1a hash */
-static uint32_t hash(key_type key, uint32_t mod) {
-  uint8_t *p, *end;
-  uint32_t h = 0x811C9DC5u;
-
-  p = (uint8_t *)&key;
-  end = p + sizeof(key_type);
-
-  for (; p != end;) {
-    h ^= *p++;
-    h += (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24);
-  }
-
-  return h & (mod - 1);
-}
-
-static int less(const nghttp2_ksl_key *lhs, const nghttp2_ksl_key *rhs) {
-  return *(key_type *)lhs < *(key_type *)rhs;
-}
-
-static int map_insert(nghttp2_map *map, nghttp2_map_bucket *table,
-                      uint32_t tablelen, nghttp2_map_entry *entry) {
-  uint32_t h = hash(entry->key, tablelen);
-  nghttp2_map_bucket *bkt = &table[h];
-  nghttp2_mem *mem = map->mem;
-  int rv;
-
-  if (bkt->ptr == NULL &&
-      (bkt->ksl == NULL || nghttp2_ksl_len(bkt->ksl) == 0)) {
-    bkt->ptr = entry;
+  if (map->size == 0) {
     return 0;
   }
 
-  if (!bkt->ksl) {
-    bkt->ksl = nghttp2_mem_malloc(mem, sizeof(*bkt->ksl));
-    if (bkt->ksl == NULL) {
-      return NGHTTP2_ERR_NOMEM;
-    }
-    nghttp2_ksl_init(bkt->ksl, less, sizeof(key_type), mem);
-  }
+  tablelen = (size_t)1 << map->hashbits;
 
-  if (bkt->ptr) {
-    rv = nghttp2_ksl_insert(bkt->ksl, NULL, &bkt->ptr->key, bkt->ptr);
+  for (i = 0; i < tablelen; ++i) {
+    if (map->psl[i] == 0) {
+      continue;
+    }
+
+    rv = func(map->data[i], ptr);
     if (rv != 0) {
       return rv;
     }
-
-    bkt->ptr = NULL;
   }
 
-  return nghttp2_ksl_insert(bkt->ksl, NULL, &entry->key, entry);
+  return 0;
 }
 
-/* new_tablelen must be power of 2 */
-static int map_resize(nghttp2_map *map, uint32_t new_tablelen) {
-  uint32_t i;
-  nghttp2_map_bucket *new_table;
-  nghttp2_map_bucket *bkt;
-  nghttp2_ksl_it it;
-  int rv;
+/* 64-bit finalizer (fmix64) from MurmurHash3 to maximize the output's
+   sensitivity to all input bits. */
+#define NGHTTP2_MAP_HASHER1 0xFF51AFD7ED558CCDULL
+#define NGHTTP2_MAP_HASHER2 0xC4CEB9FE1A85EC53ULL
 
-  new_table =
-      nghttp2_mem_calloc(map->mem, new_tablelen, sizeof(nghttp2_map_bucket));
-  if (new_table == NULL) {
+static size_t map_index(const nghttp2_map *map, nghttp2_map_key_type key) {
+  key ^= map->seed;
+  key ^= key >> 33;
+  key *= NGHTTP2_MAP_HASHER1;
+  key ^= key >> 33;
+  key *= NGHTTP2_MAP_HASHER2;
+  key ^= key >> 33;
+  return (size_t)(key >> (64 - map->hashbits));
+}
+
+#ifndef WIN32
+void nghttp2_map_print_distance(const nghttp2_map *map) {
+  size_t i;
+  size_t idx;
+  size_t tablelen;
+
+  if (map->size == 0) {
+    return;
+  }
+
+  tablelen = (size_t)1 << map->hashbits;
+
+  for (i = 0; i < tablelen; ++i) {
+    if (map->psl[i] == 0) {
+      fprintf(stderr, "@%zu <EMPTY>\n", i);
+      continue;
+    }
+
+    idx = map_index(map, map->keys[i]);
+    fprintf(stderr, "@%zu key=%" PRIu64 " base=%zu distance=%zu\n", i,
+            map->keys[i], idx, map->psl[i] - 1);
+  }
+}
+#endif /* !defined(WIN32) */
+
+static void map_set_entry(nghttp2_map *map, size_t idx,
+                          nghttp2_map_key_type key, size_t psl, void *data) {
+  map->keys[idx] = key;
+  map->psl[idx] = psl;
+  map->data[idx] = data;
+}
+
+#define NGHTTP2_SWAP(TYPE, A, B)                                               \
+  do {                                                                         \
+    TYPE t = (TYPE) * (A);                                                     \
+                                                                               \
+    *(A) = *(B);                                                               \
+    *(B) = t;                                                                  \
+  } while (0)
+
+/*
+ * map_insert inserts |key| and |data| to |map|.
+ *
+ * It returns 0 if it succeeds, or one of the following negative error
+ * codes:
+ *
+ * NGHTTP2_ERR_INVALID_ARGUMENT
+ *     The another data associated to |key| is already present.
+ */
+static int map_insert(nghttp2_map *map, nghttp2_map_key_type key, void *data) {
+  size_t idx = map_index(map, key);
+  size_t mask = ((size_t)1 << map->hashbits) - 1;
+  size_t psl = 1;
+  size_t kpsl;
+
+  for (;;) {
+    kpsl = map->psl[idx];
+
+    if (kpsl == 0) {
+      map_set_entry(map, idx, key, psl, data);
+      ++map->size;
+
+      return 0;
+    }
+
+    if (psl > kpsl) {
+      NGHTTP2_SWAP(nghttp2_map_key_type, &key, &map->keys[idx]);
+      NGHTTP2_SWAP(size_t, &psl, &map->psl[idx]);
+      NGHTTP2_SWAP(void *, &data, &map->data[idx]);
+    } else if (map->keys[idx] == key) {
+      /* This check ensures that no duplicate keys are inserted.  But
+         it is just a waste after first swap or if this function is
+         called from map_resize.  That said, there is no difference
+         with or without this conditional in performance wise. */
+      return NGHTTP2_ERR_INVALID_ARGUMENT;
+    }
+
+    ++psl;
+    idx = (idx + 1) & mask;
+  }
+}
+
+/* NGHTTP2_MAP_MAX_HASHBITS is the maximum number of bits used for
+   hash table.  The theoretical limit of the maximum number of keys
+   that can be stored is 1 << NGHTTP2_MAP_MAX_HASHBITS. */
+#define NGHTTP2_MAP_MAX_HASHBITS (sizeof(size_t) * 8 - 1)
+
+static int map_resize(nghttp2_map *map, size_t new_hashbits) {
+  size_t i;
+  size_t tablelen;
+  nghttp2_map new_map = {
+    .mem = map->mem,
+    .seed = map->seed,
+    .hashbits = new_hashbits,
+  };
+  void *buf;
+  int rv;
+  (void)rv;
+
+  if (new_hashbits > NGHTTP2_MAP_MAX_HASHBITS) {
     return NGHTTP2_ERR_NOMEM;
   }
 
-  for (i = 0; i < map->tablelen; ++i) {
-    bkt = &map->table[i];
+  tablelen = (size_t)1 << new_hashbits;
 
-    if (bkt->ptr) {
-      rv = map_insert(map, new_table, new_tablelen, bkt->ptr);
-      if (rv != 0) {
-        goto fail;
-      }
-      assert(bkt->ksl == NULL || nghttp2_ksl_len(bkt->ksl) == 0);
-      continue;
-    }
+  buf = nghttp2_mem_calloc(map->mem, tablelen,
+                           sizeof(nghttp2_map_key_type) + sizeof(size_t) +
+                             sizeof(void *));
+  if (!buf) {
+    return NGHTTP2_ERR_NOMEM;
+  }
 
-    if (bkt->ksl) {
-      for (it = nghttp2_ksl_begin(bkt->ksl); !nghttp2_ksl_it_end(&it);
-           nghttp2_ksl_it_next(&it)) {
-        rv = map_insert(map, new_table, new_tablelen, nghttp2_ksl_it_get(&it));
-        if (rv != 0) {
-          goto fail;
-        }
+  new_map.keys = buf;
+  new_map.psl = (size_t *)(void *)((uint8_t *)new_map.keys +
+                                   tablelen * sizeof(nghttp2_map_key_type));
+  new_map.data = (void *)((uint8_t *)new_map.psl + tablelen * sizeof(size_t));
+
+  if (map->size) {
+    tablelen = (size_t)1 << map->hashbits;
+
+    for (i = 0; i < tablelen; ++i) {
+      if (map->psl[i] == 0) {
+        continue;
       }
+
+      rv = map_insert(&new_map, map->keys[i], map->data[i]);
+
+      /* map_insert must not fail because all keys are unique during
+         resize. */
+      assert(0 == rv);
     }
   }
 
-  for (i = 0; i < map->tablelen; ++i) {
-    bkt = &map->table[i];
-    if (bkt->ksl) {
-      nghttp2_ksl_free(bkt->ksl);
-      nghttp2_mem_free(map->mem, bkt->ksl);
-    }
-  }
-
-  nghttp2_mem_free(map->mem, map->table);
-  map->tablelen = new_tablelen;
-  map->table = new_table;
+  nghttp2_mem_free(map->mem, map->keys);
+  map->keys = new_map.keys;
+  map->psl = new_map.psl;
+  map->data = new_map.data;
+  map->hashbits = new_hashbits;
 
   return 0;
-
-fail:
-  for (i = 0; i < new_tablelen; ++i) {
-    bkt = &new_table[i];
-    if (bkt->ksl) {
-      nghttp2_ksl_free(bkt->ksl);
-      nghttp2_mem_free(map->mem, bkt->ksl);
-    }
-  }
-
-  return rv;
 }
 
-int nghttp2_map_insert(nghttp2_map *map, nghttp2_map_entry *new_entry) {
+int nghttp2_map_insert(nghttp2_map *map, nghttp2_map_key_type key, void *data) {
   int rv;
+  size_t tablelen;
 
-  /* Load factor is 0.75 */
-  if ((map->size + 1) * 4 > map->tablelen * 3) {
-    rv = map_resize(map, map->tablelen * 2);
+  assert(data);
+
+  /* tablelen is incorrect if map->hashbits == 0 which leads to
+     tablelen = 1, but it is only used to check the load factor, and
+     it works in this special case. */
+  tablelen = (size_t)1 << map->hashbits;
+
+  /* Load factor is 7 / 8.  Because tablelen is power of 2, (tablelen
+     - (tablelen >> 3)) computes tablelen * 7 / 8. */
+  if (map->size + 1 >= (tablelen - (tablelen >> 3))) {
+    rv = map_resize(map, map->hashbits ? map->hashbits + 1
+                                       : NGHTTP2_INITIAL_HASHBITS);
     if (rv != 0) {
       return rv;
     }
   }
-  rv = map_insert(map, map->table, map->tablelen, new_entry);
-  if (rv != 0) {
-    return rv;
-  }
-  ++map->size;
-  return 0;
+
+  return map_insert(map, key, data);
 }
 
-nghttp2_map_entry *nghttp2_map_find(nghttp2_map *map, key_type key) {
-  nghttp2_map_bucket *bkt = &map->table[hash(key, map->tablelen)];
-  nghttp2_ksl_it it;
+void *nghttp2_map_find(const nghttp2_map *map, nghttp2_map_key_type key) {
+  size_t idx;
+  size_t psl = 1;
+  size_t mask;
 
-  if (bkt->ptr) {
-    if (bkt->ptr->key == key) {
-      return bkt->ptr;
-    }
+  if (map->size == 0) {
     return NULL;
   }
 
-  if (bkt->ksl) {
-    it = nghttp2_ksl_lower_bound(bkt->ksl, &key);
-    if (nghttp2_ksl_it_end(&it) ||
-        *(key_type *)nghttp2_ksl_it_key(&it) != key) {
+  idx = map_index(map, key);
+  mask = ((size_t)1 << map->hashbits) - 1;
+
+  for (;;) {
+    if (psl > map->psl[idx]) {
       return NULL;
     }
-    return nghttp2_ksl_it_get(&it);
-  }
 
-  return NULL;
+    if (map->keys[idx] == key) {
+      return map->data[idx];
+    }
+
+    ++psl;
+    idx = (idx + 1) & mask;
+  }
 }
 
-int nghttp2_map_remove(nghttp2_map *map, key_type key) {
-  nghttp2_map_bucket *bkt = &map->table[hash(key, map->tablelen)];
-  int rv;
+int nghttp2_map_remove(nghttp2_map *map, nghttp2_map_key_type key) {
+  size_t idx;
+  size_t dest;
+  size_t psl = 1, kpsl;
+  size_t mask;
 
-  if (bkt->ptr) {
-    if (bkt->ptr->key == key) {
-      bkt->ptr = NULL;
-      --map->size;
-      return 0;
-    }
+  if (map->size == 0) {
     return NGHTTP2_ERR_INVALID_ARGUMENT;
   }
 
-  if (bkt->ksl) {
-    rv = nghttp2_ksl_remove(bkt->ksl, NULL, &key);
-    if (rv != 0) {
-      return rv;
-    }
-    --map->size;
-    return 0;
-  }
+  idx = map_index(map, key);
+  mask = ((size_t)1 << map->hashbits) - 1;
 
-  return NGHTTP2_ERR_INVALID_ARGUMENT;
+  for (;;) {
+    if (psl > map->psl[idx]) {
+      return NGHTTP2_ERR_INVALID_ARGUMENT;
+    }
+
+    if (map->keys[idx] == key) {
+      dest = idx;
+      idx = (idx + 1) & mask;
+
+      for (;;) {
+        kpsl = map->psl[idx];
+        if (kpsl <= 1) {
+          map->psl[dest] = 0;
+          break;
+        }
+
+        map_set_entry(map, dest, map->keys[idx], kpsl - 1, map->data[idx]);
+
+        dest = idx;
+
+        idx = (idx + 1) & mask;
+      }
+
+      --map->size;
+
+      return 0;
+    }
+
+    ++psl;
+    idx = (idx + 1) & mask;
+  }
 }
 
 void nghttp2_map_clear(nghttp2_map *map) {
-  uint32_t i;
-  nghttp2_map_bucket *bkt;
-
-  for (i = 0; i < map->tablelen; ++i) {
-    bkt = &map->table[i];
-    bkt->ptr = NULL;
-    if (bkt->ksl) {
-      nghttp2_ksl_free(bkt->ksl);
-      nghttp2_mem_free(map->mem, bkt->ksl);
-      bkt->ksl = NULL;
-    }
+  if (map->size == 0) {
+    return;
   }
 
+  memset(map->psl, 0, sizeof(*map->psl) * ((size_t)1 << map->hashbits));
   map->size = 0;
 }
 
-size_t nghttp2_map_size(nghttp2_map *map) { return map->size; }
+size_t nghttp2_map_size(const nghttp2_map *map) { return map->size; }

@@ -29,10 +29,12 @@
 
 #ifndef _WIN32
 #  include <sys/uio.h>
-#endif // !_WIN32
+#endif // !defined(_WIN32)
 
 #include <cassert>
 #include <utility>
+#include <span>
+#include <algorithm>
 
 #include "template.h"
 
@@ -48,6 +50,19 @@ struct MemBlock {
   uint8_t *begin, *last, *end;
 };
 
+inline constexpr size_t ALIGNMENT = 16;
+static_assert((sizeof(MemBlock) & (ALIGNMENT - 1)) == 0);
+
+struct ChunkHead {
+  union {
+    size_t size;
+    uint64_t pad1;
+  };
+  uint64_t pad2;
+};
+
+static_assert(sizeof(ChunkHead) == ALIGNMENT);
+
 // BlockAllocator allocates memory block with given size at once, and
 // cuts the region from it when allocation is requested.  If the
 // requested size is larger than given threshold (plus small internal
@@ -56,22 +71,24 @@ struct MemBlock {
 // |block_size|.
 struct BlockAllocator {
   BlockAllocator(size_t block_size, size_t isolation_threshold)
-      : retain(nullptr),
-        head(nullptr),
-        block_size(block_size),
-        isolation_threshold(std::min(block_size, isolation_threshold)) {
+    : block_size{block_size},
+      isolation_threshold{std::min(block_size, isolation_threshold)} {
     assert(isolation_threshold <= block_size);
   }
 
   ~BlockAllocator() { reset(); }
 
   BlockAllocator(BlockAllocator &&other) noexcept
-      : retain{std::exchange(other.retain, nullptr)},
-        head{std::exchange(other.head, nullptr)},
-        block_size(other.block_size),
-        isolation_threshold(other.isolation_threshold) {}
+    : retain{std::exchange(other.retain, nullptr)},
+      head{std::exchange(other.head, nullptr)},
+      block_size{other.block_size},
+      isolation_threshold{other.isolation_threshold} {}
 
   BlockAllocator &operator=(BlockAllocator &&other) noexcept {
+    if (this == &other) {
+      return *this;
+    }
+
     reset();
 
     retain = std::exchange(other.retain, nullptr);
@@ -88,7 +105,8 @@ struct BlockAllocator {
   void reset() {
     for (auto mb = retain; mb;) {
       auto next = mb->next;
-      delete[] reinterpret_cast<uint8_t *>(mb);
+      operator delete[](reinterpret_cast<uint8_t *>(mb),
+                        std::align_val_t(ALIGNMENT));
       mb = next;
     }
 
@@ -97,79 +115,93 @@ struct BlockAllocator {
   }
 
   MemBlock *alloc_mem_block(size_t size) {
-    auto block = new uint8_t[sizeof(MemBlock) + size];
-    auto mb = reinterpret_cast<MemBlock *>(block);
+    auto space = sizeof(MemBlock) + size;
+    auto block = new (std::align_val_t(ALIGNMENT)) uint8_t[space];
+    auto mb = new (block) MemBlock{
+      .next = retain,
+      .begin = block + sizeof(MemBlock),
+      .last = block + sizeof(MemBlock),
+      .end = block + space,
+    };
 
-    mb->next = retain;
-    mb->begin = mb->last = block + sizeof(MemBlock);
-    mb->end = mb->begin + size;
     retain = mb;
+
     return mb;
   }
 
-  void *alloc(size_t size) {
-    if (size + sizeof(size_t) >= isolation_threshold) {
-      auto len = std::max(static_cast<size_t>(16), size);
+  constexpr size_t alloc_unit(size_t size) { return sizeof(ChunkHead) + size; }
+
+  std::span<uint8_t> alloc(size_t size) {
+    auto au = alloc_unit(size);
+
+    if (au >= isolation_threshold) {
       // We will store the allocated size in size_t field.
-      auto mb = alloc_mem_block(len + sizeof(size_t));
-      auto sp = reinterpret_cast<size_t *>(mb->begin);
-      *sp = len;
+      auto mb = alloc_mem_block(alloc_unit(size));
+      auto ch = new (mb->begin) ChunkHead{};
+      ch->size = size;
       mb->last = mb->end;
-      return mb->begin + sizeof(size_t);
+      return {mb->begin + sizeof(ChunkHead), size};
     }
 
-    if (!head ||
-        head->end - head->last < static_cast<ssize_t>(size + sizeof(size_t))) {
+    if (!head || static_cast<size_t>(head->end - head->last) < au) {
       head = alloc_mem_block(block_size);
     }
 
     // We will store the allocated size in size_t field.
-    auto res = head->last + sizeof(size_t);
-    auto sp = reinterpret_cast<size_t *>(head->last);
-    *sp = size;
+    auto ch = new (head->last) ChunkHead();
+    ch->size = size;
 
-    head->last = reinterpret_cast<uint8_t *>(
-        (reinterpret_cast<intptr_t>(res + size) + 0xf) & ~0xf);
+    auto res = head->last + sizeof(ChunkHead);
+    head->last += au;
 
-    return res;
+    auto space = as_unsigned(head->end - head->last);
+    void *ptr = head->last;
+    if (std::align(ALIGNMENT, sizeof(ChunkHead), ptr, space)) {
+      head->last = static_cast<uint8_t *>(ptr);
+    } else {
+      head->last = head->end;
+    }
+
+    return {res, size};
   }
 
   // Returns allocated size for memory pointed by |ptr|.  We assume
   // that |ptr| was returned from alloc() or realloc().
-  size_t get_alloc_length(void *ptr) {
-    return *reinterpret_cast<size_t *>(static_cast<uint8_t *>(ptr) -
-                                       sizeof(size_t));
+  size_t get_alloc_length(const uint8_t *ptr) {
+    return reinterpret_cast<const ChunkHead *>(ptr - sizeof(ChunkHead))->size;
   }
 
   // Allocates memory of at least |size| bytes.  If |ptr| is nullptr,
   // this is equivalent to alloc(size).  If |ptr| is not nullptr,
   // obtain the allocated size for |ptr|, assuming that |ptr| was
   // returned from alloc() or realloc().  If the allocated size is
-  // greater than or equal to size, |ptr| is returned.  Otherwise,
-  // allocates at least |size| bytes of memory, and the original
-  // content pointed by |ptr| is copied to the newly allocated memory.
-  void *realloc(void *ptr, size_t size) {
+  // greater than or equal to size, std::span{|ptr|, |size|} is
+  // returned.  Otherwise, allocates at least |size| bytes of memory,
+  // and the original content pointed by |ptr| is copied to the newly
+  // allocated memory, and returns the std::span{p, |size|}, where p
+  // is the pointer to the allocated memory.
+  std::span<uint8_t> realloc(const uint8_t *ptr, size_t size) {
     if (!ptr) {
       return alloc(size);
     }
+
     auto alloclen = get_alloc_length(ptr);
-    auto p = reinterpret_cast<uint8_t *>(ptr);
     if (size <= alloclen) {
-      return ptr;
+      return {const_cast<uint8_t *>(ptr), size};
     }
 
-    auto nalloclen = std::max(size + 1, alloclen * 2);
-
+    auto nalloclen = std::max(size, alloclen * 2);
     auto res = alloc(nalloclen);
-    std::copy_n(p, alloclen, static_cast<uint8_t *>(res));
 
-    return res;
+    std::ranges::copy(std::span{ptr, alloclen}, std::ranges::begin(res));
+
+    return res.first(size);
   }
 
   // This holds live memory block to free them in dtor.
-  MemBlock *retain;
+  MemBlock *retain{};
   // Current memory block to use.
-  MemBlock *head;
+  MemBlock *head{};
   // size of single memory block
   size_t block_size;
   // if allocation greater or equal to isolation_threshold bytes is
@@ -177,97 +209,77 @@ struct BlockAllocator {
   size_t isolation_threshold;
 };
 
-// Makes a copy of |src|.  The resulting string will be
+// Makes a copy of a range [|first|, |last|).  The resulting string
+// will be NULL-terminated.
+template <std::forward_iterator I>
+std::string_view make_string_ref(BlockAllocator &alloc, I first, I last) {
+  auto len = as_unsigned(std::ranges::distance(first, last));
+  auto res = alloc.alloc(len + 1);
+  *std::ranges::copy(first, last, std::ranges::begin(res)).out = '\0';
+
+  return as_string_view(res.first(len));
+}
+
+// Makes a copy of |r| as std::string_view.  The resulting string will be
 // NULL-terminated.
-template <typename BlockAllocator>
-StringRef make_string_ref(BlockAllocator &alloc, const StringRef &src) {
-  auto dst = static_cast<uint8_t *>(alloc.alloc(src.size() + 1));
-  auto p = dst;
-  p = std::copy(std::begin(src), std::end(src), p);
-  *p = '\0';
-  return StringRef{dst, src.size()};
+template <std::ranges::forward_range R>
+requires(!std::is_array_v<std::remove_cvref_t<R>>)
+std::string_view make_string_ref(BlockAllocator &alloc, R &&r) {
+  return make_string_ref(alloc, std::ranges::begin(r), std::ranges::end(r));
 }
-
-// private function used in concat_string_ref.  this is the base
-// function of concat_string_ref_count().
-inline size_t concat_string_ref_count(size_t acc) { return acc; }
-
-// private function used in concat_string_ref.  This function counts
-// the sum of length of given arguments.  The calculated length is
-// accumulated, and passed to the next function.
-template <typename... Args>
-size_t concat_string_ref_count(size_t acc, const StringRef &value,
-                               Args &&... args) {
-  return concat_string_ref_count(acc + value.size(),
-                                 std::forward<Args>(args)...);
-}
-
-// private function used in concat_string_ref.  this is the base
-// function of concat_string_ref_copy().
-inline uint8_t *concat_string_ref_copy(uint8_t *p) { return p; }
 
 // private function used in concat_string_ref.  This function copies
-// given strings into |p|.  |p| is incremented by the copied length,
-// and returned.  In the end, return value points to the location one
-// beyond the last byte written.
-template <typename... Args>
-uint8_t *concat_string_ref_copy(uint8_t *p, const StringRef &value,
-                                Args &&... args) {
-  p = std::copy(std::begin(value), std::end(value), p);
-  return concat_string_ref_copy(p, std::forward<Args>(args)...);
+// given strings to |result|.  The region that |result| iterates over
+// should have sufficient capacity to write all strings.
+template <std::weakly_incrementable O, std::ranges::sized_range... Args>
+requires(!std::is_array_v<std::remove_cvref_t<Args>> && ...)
+constexpr void concat_string_ref_copy(O result, Args &&...args) {
+  ((result = std::ranges::copy(std::forward<Args>(args), result).out), ...);
 }
 
 // Returns the string which is the concatenation of |args| in the
 // given order.  The resulting string will be NULL-terminated.
-template <typename BlockAllocator, typename... Args>
-StringRef concat_string_ref(BlockAllocator &alloc, Args &&... args) {
-  size_t len = concat_string_ref_count(0, std::forward<Args>(args)...);
-  auto dst = static_cast<uint8_t *>(alloc.alloc(len + 1));
-  auto p = dst;
-  p = concat_string_ref_copy(p, std::forward<Args>(args)...);
-  *p = '\0';
-  return StringRef{dst, len};
+template <std::ranges::sized_range... Args>
+std::string_view concat_string_ref(BlockAllocator &alloc, Args &&...args) {
+  auto len = (0UZ + ... + std::ranges::size(args));
+  auto res = alloc.alloc(len + 1);
+
+  concat_string_ref_copy(std::ranges::begin(res), std::forward<Args>(args)...);
+  res.back() = '\0';
+
+  return as_string_view(res.first(len));
 }
 
 // Returns the string which is the concatenation of |value| and |args|
 // in the given order.  The resulting string will be NULL-terminated.
-// This function assumes that the pointer value value.c_str() was
-// obtained from alloc.alloc() or alloc.realloc(), and attempts to use
-// unused memory region by using alloc.realloc().  If value is empty,
-// then just call concat_string_ref().
-template <typename BlockAllocator, typename... Args>
-StringRef realloc_concat_string_ref(BlockAllocator &alloc,
-                                    const StringRef &value, Args &&... args) {
+// This function assumes that value.data() was obtained from
+// alloc.alloc() or alloc.realloc(), and attempts to use unused memory
+// region by using alloc.realloc().  If value is empty, then just call
+// concat_string_ref().
+template <std::ranges::sized_range... Args>
+std::string_view realloc_concat_string_ref(BlockAllocator &alloc,
+                                           std::string_view value,
+                                           Args &&...args) {
   if (value.empty()) {
     return concat_string_ref(alloc, std::forward<Args>(args)...);
   }
 
-  auto len =
-      value.size() + concat_string_ref_count(0, std::forward<Args>(args)...);
-  auto dst = static_cast<uint8_t *>(
-      alloc.realloc(const_cast<uint8_t *>(value.byte()), len + 1));
-  auto p = dst + value.size();
-  p = concat_string_ref_copy(p, std::forward<Args>(args)...);
-  *p = '\0';
+  auto len = (value.size() + ... + std::ranges::size(args));
+  auto res =
+    alloc.realloc(reinterpret_cast<const uint8_t *>(value.data()), len + 1);
+  concat_string_ref_copy(
+    std::ranges::next(std::ranges::begin(res), as_signed(value.size())),
+    std::forward<Args>(args)...);
+  res.back() = '\0';
 
-  return StringRef{dst, len};
+  return as_string_view(res.first(len));
 }
 
-struct ByteRef {
-  // The pointer to the beginning of the buffer.
-  uint8_t *base;
-  // The length of the buffer.
-  size_t len;
-};
-
-// Makes a buffer with given size.  The resulting byte string might
-// not be NULL-terminated.
-template <typename BlockAllocator>
-ByteRef make_byte_ref(BlockAllocator &alloc, size_t size) {
-  auto dst = static_cast<uint8_t *>(alloc.alloc(size));
-  return {dst, size};
+// Makes an uninitialized buffer with given size.
+inline std::span<uint8_t> make_byte_ref(BlockAllocator &alloc, size_t size) {
+  return alloc.alloc(size);
 }
 
 } // namespace nghttp2
 
-#endif // ALLOCATOR_H
+#endif // !defined(ALLOCATOR_H)

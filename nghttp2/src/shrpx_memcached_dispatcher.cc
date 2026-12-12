@@ -33,21 +33,18 @@ namespace shrpx {
 
 MemcachedDispatcher::MemcachedDispatcher(const Address *addr,
                                          struct ev_loop *loop, SSL_CTX *ssl_ctx,
-                                         const StringRef &sni_name,
+                                         std::string_view sni_name,
                                          MemchunkPool *mcpool,
                                          std::mt19937 &gen)
-    : loop_(loop),
-      mconn_(std::make_unique<MemcachedConnection>(addr, loop_, ssl_ctx,
-                                                   sni_name, mcpool, gen)) {}
+  : loop_(loop),
+    mconn_(std::make_unique<MemcachedConnection>(addr, loop_, ssl_ctx, sni_name,
+                                                 mcpool, gen)) {}
 
 MemcachedDispatcher::~MemcachedDispatcher() {}
 
-int MemcachedDispatcher::add_request(std::unique_ptr<MemcachedRequest> req) {
-  if (mconn_->add_request(std::move(req)) != 0) {
-    return -1;
-  }
-
-  return 0;
+std::expected<void, Error>
+MemcachedDispatcher::add_request(std::unique_ptr<MemcachedRequest> req) {
+  return mconn_->add_request(std::move(req));
 }
 
 } // namespace shrpx

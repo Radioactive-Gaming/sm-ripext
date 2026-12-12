@@ -24,10 +24,10 @@
  */
 #include "failmalloc_test.h"
 
-#include <CUnit/CUnit.h>
-
 #include <stdio.h>
 #include <assert.h>
+
+#include "munit.h"
 
 #include "nghttp2_session.h"
 #include "nghttp2_stream.h"
@@ -35,6 +35,20 @@
 #include "nghttp2_helper.h"
 #include "malloc_wrapper.h"
 #include "nghttp2_test_helper.h"
+
+static const MunitTest tests[] = {
+  munit_void_test(test_nghttp2_session_send),
+  munit_void_test(test_nghttp2_session_send_server),
+  munit_void_test(test_nghttp2_session_recv),
+  munit_void_test(test_nghttp2_frame),
+  munit_void_test(test_nghttp2_hd),
+  munit_test_end(),
+};
+
+const MunitSuite failmalloc_suite = {
+  .prefix = "/failmalloc",
+  .tests = tests,
+};
 
 typedef struct {
   uint8_t data[8192];
@@ -59,32 +73,34 @@ static void data_feed_init(data_feed *df, nghttp2_bufs *bufs) {
   df->datalimit = df->data + data_length;
 }
 
-static ssize_t null_send_callback(nghttp2_session *session, const uint8_t *data,
-                                  size_t len, int flags, void *user_data) {
+static nghttp2_ssize null_send_callback(nghttp2_session *session,
+                                        const uint8_t *data, size_t len,
+                                        int flags, void *user_data) {
   (void)session;
   (void)data;
   (void)flags;
   (void)user_data;
 
-  return (ssize_t)len;
+  return (nghttp2_ssize)len;
 }
 
-static ssize_t data_feed_recv_callback(nghttp2_session *session, uint8_t *data,
-                                       size_t len, int flags, void *user_data) {
+static nghttp2_ssize data_feed_recv_callback(nghttp2_session *session,
+                                             uint8_t *data, size_t len,
+                                             int flags, void *user_data) {
   data_feed *df = ((my_user_data *)user_data)->df;
   size_t avail = (size_t)(df->datalimit - df->datamark);
-  size_t wlen = nghttp2_min(avail, len);
+  size_t wlen = nghttp2_min_size(avail, len);
   (void)session;
   (void)flags;
 
   memcpy(data, df->datamark, wlen);
   df->datamark += wlen;
-  return (ssize_t)wlen;
+  return (nghttp2_ssize)wlen;
 }
 
-static ssize_t fixed_length_data_source_read_callback(
-    nghttp2_session *session, int32_t stream_id, uint8_t *buf, size_t len,
-    uint32_t *data_flags, nghttp2_data_source *source, void *user_data) {
+static nghttp2_ssize fixed_length_data_source_read_callback(
+  nghttp2_session *session, int32_t stream_id, uint8_t *buf, size_t len,
+  uint32_t *data_flags, nghttp2_data_source *source, void *user_data) {
   my_user_data *ud = (my_user_data *)user_data;
   size_t wlen;
   (void)session;
@@ -101,7 +117,7 @@ static ssize_t fixed_length_data_source_read_callback(
   if (ud->data_source_length == 0) {
     *data_flags = NGHTTP2_DATA_FLAG_EOF;
   }
-  return (ssize_t)wlen;
+  return (nghttp2_ssize)wlen;
 }
 
 #define TEST_FAILMALLOC_RUN(FUN)                                               \
@@ -126,30 +142,35 @@ static ssize_t fixed_length_data_source_read_callback(
 
 static void run_nghttp2_session_send(void) {
   nghttp2_session *session;
-  nghttp2_session_callbacks callbacks;
+  static const nghttp2_session_callbacks callbacks = {
+    .send_callback2 = null_send_callback,
+  };
   nghttp2_nv nv[] = {MAKE_NV(":host", "example.org"),
                      MAKE_NV(":scheme", "https")};
-  nghttp2_data_provider data_prd;
-  nghttp2_settings_entry iv[2];
+  static const nghttp2_data_provider2 data_prd = {
+    .read_callback = fixed_length_data_source_read_callback,
+  };
+  static const nghttp2_settings_entry iv[] = {
+    {
+      .settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE,
+      .value = 4096,
+    },
+    {
+      .settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS,
+      .value = 100,
+    },
+  };
   my_user_data ud;
   int rv;
-  memset(&callbacks, 0, sizeof(nghttp2_session_callbacks));
-  callbacks.send_callback = null_send_callback;
 
-  data_prd.read_callback = fixed_length_data_source_read_callback;
   ud.data_source_length = 64 * 1024;
-
-  iv[0].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
-  iv[0].value = 4096;
-  iv[1].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
-  iv[1].value = 100;
 
   rv = nghttp2_session_client_new3(&session, &callbacks, &ud, NULL,
                                    nghttp2_mem_fm());
   if (rv != 0) {
     goto client_new_fail;
   }
-  rv = nghttp2_submit_request(session, NULL, nv, ARRLEN(nv), &data_prd, NULL);
+  rv = nghttp2_submit_request2(session, NULL, nv, ARRLEN(nv), &data_prd, NULL);
   if (rv < 0) {
     goto fail;
   }
@@ -169,7 +190,7 @@ static void run_nghttp2_session_send(void) {
   if (rv != 0) {
     goto fail;
   }
-  rv = nghttp2_submit_data(session, NGHTTP2_FLAG_END_STREAM, 3, &data_prd);
+  rv = nghttp2_submit_data2(session, NGHTTP2_FLAG_END_STREAM, 3, &data_prd);
   if (rv != 0) {
     goto fail;
   }
@@ -221,13 +242,13 @@ static void run_nghttp2_session_send_server(void) {
   nghttp2_session_callbacks *callbacks;
   int rv;
   const uint8_t *txdata;
-  ssize_t txdatalen;
+  nghttp2_ssize txdatalen;
   const uint8_t origin[] = "nghttp2.org";
   const uint8_t altsvc_field_value[] = "h2=\":443\"";
   static const uint8_t nghttp2[] = "https://nghttp2.org";
   static const nghttp2_origin_entry ov = {
-      (uint8_t *)nghttp2,
-      sizeof(nghttp2) - 1,
+    (uint8_t *)nghttp2,
+    nghttp2_strlen_lit(nghttp2),
   };
 
   rv = nghttp2_session_callbacks_new(&callbacks);
@@ -245,8 +266,8 @@ static void run_nghttp2_session_send_server(void) {
   }
 
   rv = nghttp2_submit_altsvc(session, NGHTTP2_FLAG_NONE, 0, origin,
-                             sizeof(origin) - 1, altsvc_field_value,
-                             sizeof(altsvc_field_value) - 1);
+                             nghttp2_strlen_lit(origin), altsvc_field_value,
+                             nghttp2_strlen_lit(altsvc_field_value));
   if (rv != 0) {
     goto fail;
   }
@@ -256,7 +277,7 @@ static void run_nghttp2_session_send_server(void) {
     goto fail;
   }
 
-  txdatalen = nghttp2_session_mem_send(session, &txdata);
+  txdatalen = nghttp2_session_mem_send2(session, &txdata);
 
   if (txdatalen < 0) {
     goto fail;
@@ -272,17 +293,28 @@ void test_nghttp2_session_send_server(void) {
 
 static void run_nghttp2_session_recv(void) {
   nghttp2_session *session;
-  nghttp2_session_callbacks callbacks;
+  static const nghttp2_session_callbacks callbacks = {
+    .recv_callback2 = data_feed_recv_callback,
+  };
   nghttp2_hd_deflater deflater;
   nghttp2_frame frame;
   nghttp2_bufs bufs;
   nghttp2_nv nv[] = {
-      MAKE_NV(":method", "GET"),
-      MAKE_NV(":scheme", "https"),
-      MAKE_NV(":authority", "example.org"),
-      MAKE_NV(":path", "/"),
+    MAKE_NV(":method", "GET"),
+    MAKE_NV(":scheme", "https"),
+    MAKE_NV(":authority", "example.org"),
+    MAKE_NV(":path", "/"),
   };
-  nghttp2_settings_entry iv[2];
+  static const nghttp2_settings_entry iv[] = {
+    {
+      .settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE,
+      .value = 4096,
+    },
+    {
+      .settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS,
+      .value = 100,
+    },
+  };
   my_user_data ud;
   data_feed df;
   int rv;
@@ -295,8 +327,6 @@ static void run_nghttp2_session_recv(void) {
     return;
   }
 
-  memset(&callbacks, 0, sizeof(nghttp2_session_callbacks));
-  callbacks.recv_callback = data_feed_recv_callback;
   ud.df = &df;
 
   nghttp2_failmalloc_pause();
@@ -317,10 +347,6 @@ static void run_nghttp2_session_recv(void) {
 
   nghttp2_failmalloc_pause();
   /* SETTINGS */
-  iv[0].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
-  iv[0].value = 4096;
-  iv[1].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
-  iv[1].value = 100;
   nghttp2_frame_settings_init(&frame.settings, NGHTTP2_FLAG_NONE,
                               nghttp2_frame_iv_copy(iv, 2, nghttp2_mem_fm()),
                               2);
@@ -447,7 +473,17 @@ static void run_nghttp2_frame_pack_settings(void) {
   nghttp2_frame frame, oframe;
   nghttp2_bufs bufs;
   nghttp2_buf *buf;
-  nghttp2_settings_entry iv[2], *iv_copy;
+  static const nghttp2_settings_entry iv[] = {
+    {
+      .settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE,
+      .value = 4096,
+    },
+    {
+      .settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS,
+      .value = 100,
+    },
+  };
+  nghttp2_settings_entry *iv_copy;
   int rv;
 
   rv = frame_pack_bufs_init(&bufs);
@@ -455,11 +491,6 @@ static void run_nghttp2_frame_pack_settings(void) {
   if (rv != 0) {
     return;
   }
-
-  iv[0].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
-  iv[0].value = 4096;
-  iv[1].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
-  iv[1].value = 100;
 
   iv_copy = nghttp2_frame_iv_copy(iv, 2, nghttp2_mem_fm());
 
@@ -478,8 +509,8 @@ static void run_nghttp2_frame_pack_settings(void) {
   buf = &bufs.head->buf;
 
   rv = nghttp2_frame_unpack_settings_payload2(
-      &oframe.settings.iv, &oframe.settings.niv, buf->pos + NGHTTP2_FRAME_HDLEN,
-      nghttp2_buf_len(buf) - NGHTTP2_FRAME_HDLEN, nghttp2_mem_fm());
+    &oframe.settings.iv, &oframe.settings.niv, buf->pos + NGHTTP2_FRAME_HDLEN,
+    nghttp2_buf_len(buf) - NGHTTP2_FRAME_HDLEN, nghttp2_mem_fm());
 
   if (rv != 0) {
     goto fail;
@@ -525,13 +556,13 @@ static void run_nghttp2_hd(void) {
   nghttp2_bufs bufs;
   int rv;
   nghttp2_nv nva1[] = {
-      MAKE_NV(":scheme", "https"), MAKE_NV(":authority", "example.org"),
-      MAKE_NV(":path", "/slashdot"),
-      MAKE_NV("accept-encoding", "gzip, deflate"), MAKE_NV("foo", "bar")};
+    MAKE_NV(":scheme", "https"), MAKE_NV(":authority", "example.org"),
+    MAKE_NV(":path", "/slashdot"), MAKE_NV("accept-encoding", "gzip, deflate"),
+    MAKE_NV("foo", "bar")};
   nghttp2_nv nva2[] = {
-      MAKE_NV(":scheme", "https"), MAKE_NV(":authority", "example.org"),
-      MAKE_NV(":path", "/style.css"), MAKE_NV("cookie", "nghttp2=FTW"),
-      MAKE_NV("foo", "bar2")};
+    MAKE_NV(":scheme", "https"), MAKE_NV(":authority", "example.org"),
+    MAKE_NV(":path", "/style.css"), MAKE_NV("cookie", "nghttp2=FTW"),
+    MAKE_NV("foo", "bar2")};
 
   rv = frame_pack_bufs_init(&bufs);
 

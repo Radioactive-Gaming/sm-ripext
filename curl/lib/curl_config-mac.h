@@ -1,6 +1,8 @@
 /* lib/curl_config.h.  Generated from curl_config.h.in by configure.  */
 /* lib/curl_config.h.in.  Generated from configure.ac by autoheader.  */
 
+#define CURL_OS "Darwin"
+
 /* to enable curl debug memory tracking */
 /* #undef CURLDEBUG */
 

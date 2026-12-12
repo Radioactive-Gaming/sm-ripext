@@ -5,7 +5,7 @@
  *                            | (__| |_| |  _ <| |___
  *                             \___|\___/|_| \_\_____|
  *
- * Copyright (C) 1998 - 2020, Daniel Stenberg, <daniel@haxx.se>, et al.
+ * Copyright (C) Daniel Stenberg, <daniel@haxx.se>, et al.
  *
  * This software is licensed as described in the file COPYING, which
  * you should have received as part of this distribution. The terms
@@ -18,153 +18,176 @@
  * This software is distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY
  * KIND, either express or implied.
  *
+ * SPDX-License-Identifier: curl
+ *
  * RFC2104 Keyed-Hashing for Message Authentication
  *
  ***************************************************************************/
-
 #include "curl_setup.h"
 
-#ifndef CURL_DISABLE_CRYPTO_AUTH
-
-#include <curl/curl.h>
+#if !defined(CURL_DISABLE_AWS) || !defined(CURL_DISABLE_HTTPSIG) || \
+  !defined(CURL_DISABLE_DIGEST_AUTH) ||                             \
+  defined(USE_LIBSSH2) || defined(USE_SSL)
 
 #include "curl_hmac.h"
-#include "curl_memory.h"
-#include "warnless.h"
-
-/* The last #include file should be: */
-#include "memdebug.h"
 
 /*
  * Generic HMAC algorithm.
  *
  *   This module computes HMAC digests based on any hash function. Parameters
- * and computing procedures are set-up dynamically at HMAC computation
- * context initialisation.
+ * and computing procedures are setup dynamically at HMAC computation context
+ * initialization.
  */
 
-static const unsigned char hmac_ipad = 0x36;
-static const unsigned char hmac_opad = 0x5C;
+static const uint8_t hmac_ipad = 0x36;
+static const uint8_t hmac_opad = 0x5C;
 
+/* Some hash contexts need 16-byte alignment, e.g. wolfSSL on 64-bit CPUs */
+#define HMAC_CTXT_OFFSET ((sizeof(struct HMAC_context) + 15) & ~(size_t)15)
 
-
-struct HMAC_context *
-Curl_HMAC_init(const struct HMAC_params *hashparams,
-               const unsigned char *key,
-               unsigned int keylen)
+struct HMAC_context *Curl_HMAC_init(const struct HMAC_params *hashparams,
+                                    const void *key, size_t key_len)
 {
   size_t i;
   struct HMAC_context *ctxt;
-  unsigned char *hkey;
-  unsigned char b;
+  const uint8_t *bkey;
+  uint8_t *hkey;
+  uint8_t b;
+  CURLcode hok;
+  bool hashctxt1_initialized;
+  bool hashctxt2_initialized;
 
   /* Create HMAC context. */
-  i = sizeof(*ctxt) + 2 * hashparams->hmac_ctxtsize +
-    hashparams->hmac_resultlen;
-  ctxt = malloc(i);
-
+  i = HMAC_CTXT_OFFSET + (2 * hashparams->ctxtsize) + hashparams->digest_len;
+  ctxt = curlx_malloc(i);
   if(!ctxt)
     return ctxt;
 
-  ctxt->hmac_hash = hashparams;
-  ctxt->hmac_hashctxt1 = (void *) (ctxt + 1);
-  ctxt->hmac_hashctxt2 = (void *) ((char *) ctxt->hmac_hashctxt1 +
-      hashparams->hmac_ctxtsize);
+  hashctxt1_initialized = FALSE;
+  hashctxt2_initialized = FALSE;
+
+  ctxt->hash = hashparams;
+  ctxt->hashctxt1 = (void *)((char *)ctxt + HMAC_CTXT_OFFSET);
+  ctxt->hashctxt2 = (void *)((char *)ctxt->hashctxt1 + hashparams->ctxtsize);
 
   /* If the key is too long, replace it by its hash digest. */
-  if(keylen > hashparams->hmac_maxkeylen) {
-    (*hashparams->hmac_hinit)(ctxt->hmac_hashctxt1);
-    (*hashparams->hmac_hupdate)(ctxt->hmac_hashctxt1, key, keylen);
-    hkey = (unsigned char *) ctxt->hmac_hashctxt2 + hashparams->hmac_ctxtsize;
-    (*hashparams->hmac_hfinal)(hkey, ctxt->hmac_hashctxt1);
+  if(key_len > hashparams->key_len_max) {
+    if(hashparams->hinit(ctxt->hashctxt1))
+      goto fail;
+    hok = hashparams->hupdate(ctxt->hashctxt1, key, key_len);
+    hkey = (uint8_t *)ctxt->hashctxt2 + hashparams->ctxtsize;
+    hok |= hashparams->hfinal(hkey, ctxt->hashctxt1);
+    if(hok)
+      goto fail;
     key = hkey;
-    keylen = hashparams->hmac_resultlen;
+    key_len = hashparams->digest_len;
   }
 
   /* Prime the two hash contexts with the modified key. */
-  (*hashparams->hmac_hinit)(ctxt->hmac_hashctxt1);
-  (*hashparams->hmac_hinit)(ctxt->hmac_hashctxt2);
+  if(hashparams->hinit(ctxt->hashctxt1))
+    goto fail;
+  hashctxt1_initialized = TRUE;
+  if(hashparams->hinit(ctxt->hashctxt2))
+    goto fail;
+  hashctxt2_initialized = TRUE;
 
-  for(i = 0; i < keylen; i++) {
-    b = (unsigned char)(*key ^ hmac_ipad);
-    (*hashparams->hmac_hupdate)(ctxt->hmac_hashctxt1, &b, 1);
-    b = (unsigned char)(*key++ ^ hmac_opad);
-    (*hashparams->hmac_hupdate)(ctxt->hmac_hashctxt2, &b, 1);
+  bkey = key;
+  for(i = 0; i < key_len; i++) {
+    b = (uint8_t)(*bkey ^ hmac_ipad);
+    if(hashparams->hupdate(ctxt->hashctxt1, &b, 1))
+      goto fail;
+    b = (uint8_t)(*bkey++ ^ hmac_opad);
+    if(hashparams->hupdate(ctxt->hashctxt2, &b, 1))
+      goto fail;
   }
 
-  for(; i < hashparams->hmac_maxkeylen; i++) {
-    (*hashparams->hmac_hupdate)(ctxt->hmac_hashctxt1, &hmac_ipad, 1);
-    (*hashparams->hmac_hupdate)(ctxt->hmac_hashctxt2, &hmac_opad, 1);
+  for(; i < hashparams->key_len_max; i++) {
+    if(hashparams->hupdate(ctxt->hashctxt1, &hmac_ipad, 1))
+      goto fail;
+    if(hashparams->hupdate(ctxt->hashctxt2, &hmac_opad, 1))
+      goto fail;
   }
 
   /* Done, return pointer to HMAC context. */
   return ctxt;
+
+fail:
+  if(hashctxt1_initialized)
+    hashparams->hfinal((uint8_t *)ctxt->hashctxt2 + hashparams->ctxtsize,
+                       ctxt->hashctxt1);
+  if(hashctxt2_initialized)
+    hashparams->hfinal((uint8_t *)ctxt->hashctxt2 + hashparams->ctxtsize,
+                       ctxt->hashctxt2);
+  curlx_free(ctxt);
+  return NULL;
 }
 
-int Curl_HMAC_update(struct HMAC_context *ctxt,
-                     const unsigned char *data,
-                     unsigned int len)
+CURLcode Curl_HMAC_update(struct HMAC_context *ctxt,
+                          const void *input, size_t input_len)
 {
   /* Update first hash calculation. */
-  (*ctxt->hmac_hash->hmac_hupdate)(ctxt->hmac_hashctxt1, data, len);
-  return 0;
+  return ctxt->hash->hupdate(ctxt->hashctxt1, input, input_len);
 }
 
-
-int Curl_HMAC_final(struct HMAC_context *ctxt, unsigned char *result)
+CURLcode Curl_HMAC_final(struct HMAC_context *ctxt, uint8_t *mac)
 {
-  const struct HMAC_params *hashparams = ctxt->hmac_hash;
+  const struct HMAC_params *hashparams = ctxt->hash;
+  CURLcode hok;
 
-  /* Do not get result if called with a null parameter: only release
+  /* Do not get output if called with a NULL parameter: only release
      storage. */
+  if(!mac)
+    mac = (uint8_t *)ctxt->hashctxt2 + ctxt->hash->ctxtsize;
 
-  if(!result)
-    result = (unsigned char *) ctxt->hmac_hashctxt2 +
-     ctxt->hmac_hash->hmac_ctxtsize;
+  hok = hashparams->hfinal(mac, ctxt->hashctxt1);
+  if(!hok)
+    hok |= hashparams->hupdate(ctxt->hashctxt2, mac, hashparams->digest_len);
+  hok |= hashparams->hfinal(mac, ctxt->hashctxt2);
 
-  (*hashparams->hmac_hfinal)(result, ctxt->hmac_hashctxt1);
-  (*hashparams->hmac_hupdate)(ctxt->hmac_hashctxt2,
-   result, hashparams->hmac_resultlen);
-  (*hashparams->hmac_hfinal)(result, ctxt->hmac_hashctxt2);
-  free((char *) ctxt);
-  return 0;
+  curlx_free(ctxt);
+  return hok ? CURLE_BAD_FUNCTION_ARGUMENT : hok;
 }
 
 /*
- * Curl_hmacit()
- *
  * This is used to generate a HMAC hash, for the specified input data, given
  * the specified hash function and key.
  *
  * Parameters:
  *
- * hashparams [in]     - The hash function (Curl_HMAC_MD5).
- * key        [in]     - The key to use.
- * keylen     [in]     - The length of the key.
- * data       [in]     - The data to encrypt.
- * datalen    [in]     - The length of the data.
- * output     [in/out] - The output buffer.
+ * hashparams [in]  - The hash function (Curl_HMAC_SHA256).
+ * key        [in]  - The key to use.
+ * key_len    [in]  - The length of the key.
+ * input      [in]  - The data to encrypt.
+ * input_len  [in]  - The length of the data.
+ * mac        [out] - The output buffer.
  *
  * Returns CURLE_OK on success.
+ *
+ * @unittest 1601
  */
 CURLcode Curl_hmacit(const struct HMAC_params *hashparams,
-                     const unsigned char *key, const size_t keylen,
-                     const unsigned char *data, const size_t datalen,
-                     unsigned char *output)
+                     const void *key, const size_t key_len,
+                     const void *input, size_t input_len,
+                     uint8_t *mac)
 {
-  struct HMAC_context *ctxt =
-    Curl_HMAC_init(hashparams, key, curlx_uztoui(keylen));
+  struct HMAC_context *ctxt;
+  CURLcode result;
 
+  if(!hashparams->hinit)
+    return CURLE_NOT_BUILT_IN;
+
+  ctxt = Curl_HMAC_init(hashparams, key, key_len);
   if(!ctxt)
     return CURLE_OUT_OF_MEMORY;
 
   /* Update the digest with the given challenge */
-  Curl_HMAC_update(ctxt, data, curlx_uztoui(datalen));
+  result = Curl_HMAC_update(ctxt, input, input_len);
+  if(result) {
+    (void)Curl_HMAC_final(ctxt, mac);
+    return result;
+  }
 
-  /* Finalise the digest */
-  Curl_HMAC_final(ctxt, output);
-
-  return CURLE_OK;
+  return Curl_HMAC_final(ctxt, mac);  /* Finalise the digest */
 }
 
-#endif /* CURL_DISABLE_CRYPTO_AUTH */
+#endif /* AWS, httpsig or Digest and TLS */

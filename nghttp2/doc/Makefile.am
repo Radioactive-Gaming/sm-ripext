@@ -30,6 +30,10 @@ APIDOCS= \
 	nghttp2_check_authority.rst \
 	nghttp2_check_header_name.rst \
 	nghttp2_check_header_value.rst \
+	nghttp2_check_header_value_rfc9113.rst \
+	nghttp2_check_method.rst \
+	nghttp2_check_path.rst \
+	nghttp2_extpri_parse_priority.rst \
 	nghttp2_hd_deflate_bound.rst \
 	nghttp2_hd_deflate_change_table_size.rst \
 	nghttp2_hd_deflate_del.rst \
@@ -38,7 +42,9 @@ APIDOCS= \
 	nghttp2_hd_deflate_get_num_table_entries.rst \
 	nghttp2_hd_deflate_get_table_entry.rst \
 	nghttp2_hd_deflate_hd.rst \
+	nghttp2_hd_deflate_hd2.rst \
 	nghttp2_hd_deflate_hd_vec.rst \
+	nghttp2_hd_deflate_hd_vec2.rst \
 	nghttp2_hd_deflate_new.rst \
 	nghttp2_hd_deflate_new2.rst \
 	nghttp2_hd_inflate_change_table_size.rst \
@@ -50,6 +56,7 @@ APIDOCS= \
 	nghttp2_hd_inflate_get_table_entry.rst \
 	nghttp2_hd_inflate_hd.rst \
 	nghttp2_hd_inflate_hd2.rst \
+	nghttp2_hd_inflate_hd3.rst \
 	nghttp2_hd_inflate_new.rst \
 	nghttp2_hd_inflate_new2.rst \
 	nghttp2_http2_strerror.rst \
@@ -66,11 +73,18 @@ APIDOCS= \
 	nghttp2_option_set_no_closed_streams.rst \
 	nghttp2_option_set_no_http_messaging.rst \
 	nghttp2_option_set_no_recv_client_magic.rst \
+	nghttp2_option_set_no_rfc9113_leading_and_trailing_ws_validation.rst \
 	nghttp2_option_set_peer_max_concurrent_streams.rst \
+	nghttp2_option_set_server_fallback_rfc7540_priorities.rst \
 	nghttp2_option_set_user_recv_extension_type.rst \
+	nghttp2_option_set_max_continuations.rst \
 	nghttp2_option_set_max_outbound_ack.rst \
+	nghttp2_option_set_max_outbound_queue_size.rst \
 	nghttp2_option_set_max_settings.rst \
+	nghttp2_option_set_stream_reset_rate_limit.rst \
+	nghttp2_option_set_glitch_rate_limit.rst \
 	nghttp2_pack_settings_payload.rst \
+	nghttp2_pack_settings_payload2.rst \
 	nghttp2_priority_spec_check_default.rst \
 	nghttp2_priority_spec_default_init.rst \
 	nghttp2_priority_spec_init.rst \
@@ -79,10 +93,12 @@ APIDOCS= \
 	nghttp2_rcbuf_incref.rst \
 	nghttp2_rcbuf_is_static.rst \
 	nghttp2_select_next_protocol.rst \
+	nghttp2_select_alpn.rst \
 	nghttp2_session_callbacks_del.rst \
 	nghttp2_session_callbacks_new.rst \
 	nghttp2_session_callbacks_set_before_frame_send_callback.rst \
 	nghttp2_session_callbacks_set_data_source_read_length_callback.rst \
+	nghttp2_session_callbacks_set_data_source_read_length_callback2.rst \
 	nghttp2_session_callbacks_set_error_callback.rst \
 	nghttp2_session_callbacks_set_error_callback2.rst \
 	nghttp2_session_callbacks_set_on_begin_frame_callback.rst \
@@ -99,11 +115,17 @@ APIDOCS= \
 	nghttp2_session_callbacks_set_on_invalid_header_callback2.rst \
 	nghttp2_session_callbacks_set_on_stream_close_callback.rst \
 	nghttp2_session_callbacks_set_pack_extension_callback.rst \
+	nghttp2_session_callbacks_set_pack_extension_callback2.rst \
+	nghttp2_session_callbacks_set_rand_callback.rst \
 	nghttp2_session_callbacks_set_recv_callback.rst \
+	nghttp2_session_callbacks_set_recv_callback2.rst \
 	nghttp2_session_callbacks_set_select_padding_callback.rst \
+	nghttp2_session_callbacks_set_select_padding_callback2.rst \
 	nghttp2_session_callbacks_set_send_callback.rst \
+	nghttp2_session_callbacks_set_send_callback2.rst \
 	nghttp2_session_callbacks_set_send_data_callback.rst \
 	nghttp2_session_callbacks_set_unpack_extension_callback.rst \
+	nghttp2_session_change_extpri_stream_priority.rst \
 	nghttp2_session_change_stream_priority.rst \
 	nghttp2_session_check_request_allowed.rst \
 	nghttp2_session_check_server_session.rst \
@@ -118,6 +140,7 @@ APIDOCS= \
 	nghttp2_session_find_stream.rst \
 	nghttp2_session_get_effective_local_window_size.rst \
 	nghttp2_session_get_effective_recv_data_length.rst \
+	nghttp2_session_get_extpri_stream_priority.rst \
 	nghttp2_session_get_hd_deflate_dynamic_table_size.rst \
 	nghttp2_session_get_hd_inflate_dynamic_table_size.rst \
 	nghttp2_session_get_last_proc_stream_id.rst \
@@ -136,7 +159,9 @@ APIDOCS= \
 	nghttp2_session_get_stream_remote_window_size.rst \
 	nghttp2_session_get_stream_user_data.rst \
 	nghttp2_session_mem_recv.rst \
+	nghttp2_session_mem_recv2.rst \
 	nghttp2_session_mem_send.rst \
+	nghttp2_session_mem_send2.rst \
 	nghttp2_session_recv.rst \
 	nghttp2_session_resume_data.rst \
 	nghttp2_session_send.rst \
@@ -164,15 +189,19 @@ APIDOCS= \
 	nghttp2_strerror.rst \
 	nghttp2_submit_altsvc.rst \
 	nghttp2_submit_data.rst \
+	nghttp2_submit_data2.rst \
 	nghttp2_submit_extension.rst \
 	nghttp2_submit_goaway.rst \
 	nghttp2_submit_headers.rst \
 	nghttp2_submit_origin.rst \
 	nghttp2_submit_ping.rst \
 	nghttp2_submit_priority.rst \
+	nghttp2_submit_priority_update.rst \
 	nghttp2_submit_push_promise.rst \
 	nghttp2_submit_request.rst \
+	nghttp2_submit_request2.rst \
 	nghttp2_submit_response.rst \
+	nghttp2_submit_response2.rst \
 	nghttp2_submit_rst_stream.rst \
 	nghttp2_submit_settings.rst \
 	nghttp2_submit_shutdown_notice.rst \
@@ -199,66 +228,11 @@ EXTRA_DIST = \
 	sources/tutorial-hpack.rst \
 	sources/nghttpx-howto.rst \
 	sources/h2load-howto.rst \
-	sources/libnghttp2_asio.rst \
-	sources/python-apiref.rst \
 	sources/building-android-binary.rst \
 	sources/contribute.rst \
-	sources/security.rst \
-	_exts/sphinxcontrib/LICENSE.rubydomain \
-	_exts/sphinxcontrib/__init__.py \
-	_exts/sphinxcontrib/rubydomain.py \
-	_themes/sphinx_rtd_theme/__init__.py \
-	_themes/sphinx_rtd_theme/breadcrumbs.html \
-	_themes/sphinx_rtd_theme/footer.html \
-	_themes/sphinx_rtd_theme/layout.html \
-	_themes/sphinx_rtd_theme/locale/de/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/de/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/en/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/en/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/es/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/es/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/et/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/et/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/fr/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/fr/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/nl/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/nl/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/pt_BR/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/pt_BR/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/ru/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/ru/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/sphinx.pot \
-	_themes/sphinx_rtd_theme/locale/sv/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/sv/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/tr/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/tr/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/locale/zh_CN/LC_MESSAGES/sphinx.mo \
-	_themes/sphinx_rtd_theme/locale/zh_CN/LC_MESSAGES/sphinx.po \
-	_themes/sphinx_rtd_theme/search.html \
-	_themes/sphinx_rtd_theme/searchbox.html \
-	_themes/sphinx_rtd_theme/static/css/badge_only.css \
-	_themes/sphinx_rtd_theme/static/css/fonts/Roboto-Slab-Bold.woff \
-	_themes/sphinx_rtd_theme/static/css/fonts/Roboto-Slab-Bold.woff2 \
-	_themes/sphinx_rtd_theme/static/css/fonts/Roboto-Slab-Regular.woff \
-	_themes/sphinx_rtd_theme/static/css/fonts/Roboto-Slab-Regular.woff2 \
-	_themes/sphinx_rtd_theme/static/css/fonts/fontawesome-webfont.eot \
-	_themes/sphinx_rtd_theme/static/css/fonts/fontawesome-webfont.svg \
-	_themes/sphinx_rtd_theme/static/css/fonts/fontawesome-webfont.ttf \
-	_themes/sphinx_rtd_theme/static/css/fonts/fontawesome-webfont.woff \
-	_themes/sphinx_rtd_theme/static/css/fonts/fontawesome-webfont.woff2 \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-bold-italic.woff \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-bold-italic.woff2 \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-bold.woff \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-bold.woff2 \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-normal-italic.woff \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-normal-italic.woff2 \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-normal.woff \
-	_themes/sphinx_rtd_theme/static/css/fonts/lato-normal.woff2 \
-	_themes/sphinx_rtd_theme/static/css/theme.css \
-	_themes/sphinx_rtd_theme/static/js/badge_only.js \
-	_themes/sphinx_rtd_theme/static/js/theme.js \
-	_themes/sphinx_rtd_theme/theme.conf \
-	_themes/sphinx_rtd_theme/versions.html \
+	_exts/rubydomain/LICENSE.rubydomain \
+	_exts/rubydomain/__init__.py \
+	_exts/rubydomain/rubydomain.py \
 	$(man_MANS) \
 	bash_completion/nghttp \
 	bash_completion/nghttpd \
@@ -270,7 +244,7 @@ EXTRA_DIST = \
 
 # You can set these variables from the command line.
 SPHINXOPTS    =
-SPHINXBUILD   = sphinx-build
+SPHINXBUILD   ?= sphinx-build
 PAPER         =
 BUILDDIR      = manual
 

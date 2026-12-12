@@ -25,27 +25,26 @@
 #include "shrpx_router.h"
 
 #include <algorithm>
+#include <print>
 
 #include "shrpx_config.h"
 #include "shrpx_log.h"
 
 namespace shrpx {
 
-RNode::RNode() : s(nullptr), len(0), index(-1), wildcard_index(-1) {}
-
-RNode::RNode(const char *s, size_t len, ssize_t index, ssize_t wildcard_index)
-    : s(s), len(len), index(index), wildcard_index(wildcard_index) {}
-
-Router::Router() : balloc_(1024, 1024), root_{} {}
+RNode::RNode(std::span<const char> s, ssize_t index, ssize_t wildcard_index)
+  : s{s}, index{index}, wildcard_index{wildcard_index} {}
 
 Router::~Router() {}
 
 namespace {
+char first_byte(const std::unique_ptr<RNode> &node) { return node->s[0]; }
+} // namespace
+
+namespace {
 RNode *find_next_node(const RNode *node, char c) {
-  auto itr = std::lower_bound(std::begin(node->next), std::end(node->next), c,
-                              [](const std::unique_ptr<RNode> &lhs,
-                                 const char c) { return lhs->s[0] < c; });
-  if (itr == std::end(node->next) || (*itr)->s[0] != c) {
+  auto itr = std::ranges::lower_bound(node->next, c, {}, first_byte);
+  if (itr == std::ranges::end(node->next) || (*itr)->s[0] != c) {
     return nullptr;
   }
 
@@ -55,57 +54,51 @@ RNode *find_next_node(const RNode *node, char c) {
 
 namespace {
 void add_next_node(RNode *node, std::unique_ptr<RNode> new_node) {
-  auto itr = std::lower_bound(std::begin(node->next), std::end(node->next),
-                              new_node->s[0],
-                              [](const std::unique_ptr<RNode> &lhs,
-                                 const char c) { return lhs->s[0] < c; });
+  auto itr =
+    std::ranges::lower_bound(node->next, new_node->s[0], {}, first_byte);
   node->next.insert(itr, std::move(new_node));
 }
 } // namespace
 
-void Router::add_node(RNode *node, const char *pattern, size_t patlen,
-                      ssize_t index, ssize_t wildcard_index) {
-  auto pat = make_string_ref(balloc_, StringRef{pattern, patlen});
-  auto new_node =
-      std::make_unique<RNode>(pat.c_str(), pat.size(), index, wildcard_index);
+void Router::add_node(RNode *node, std::span<const char> pattern, ssize_t index,
+                      ssize_t wildcard_index) {
+  auto pat = make_string_ref(balloc_, as_string_view(pattern));
+  auto new_node = std::make_unique<RNode>(pat, index, wildcard_index);
   add_next_node(node, std::move(new_node));
 }
 
-size_t Router::add_route(const StringRef &pattern, size_t idx, bool wildcard) {
+size_t Router::add_route_internal(std::span<const char> pattern, size_t idx,
+                                  bool wildcard) {
   ssize_t index = -1, wildcard_index = -1;
   if (wildcard) {
-    wildcard_index = idx;
+    wildcard_index = as_signed(idx);
   } else {
-    index = idx;
+    index = as_signed(idx);
   }
 
   auto node = &root_;
-  size_t i = 0;
 
   for (;;) {
-    auto next_node = find_next_node(node, pattern[i]);
-    if (next_node == nullptr) {
-      add_node(node, pattern.c_str() + i, pattern.size() - i, index,
-               wildcard_index);
+    auto next_node = find_next_node(node, pattern[0]);
+    if (!next_node) {
+      add_node(node, pattern, index, wildcard_index);
       return idx;
     }
 
     node = next_node;
 
-    auto slen = pattern.size() - i;
-    auto s = pattern.c_str() + i;
-    auto n = std::min(node->len, slen);
-    size_t j;
-    for (j = 0; j < n && node->s[j] == s[j]; ++j)
+    auto n = std::min(node->s.size(), pattern.size());
+    size_t i;
+    for (i = 0; i < n && node->s[i] == pattern[i]; ++i)
       ;
-    if (j == n) {
+    if (i == n) {
       // The common prefix was matched
-      if (slen == node->len) {
+      if (pattern.size() == node->s.size()) {
         // Complete match
         if (index != -1) {
           if (node->index != -1) {
             // Return the existing index for duplicates.
-            return node->index;
+            return as_unsigned(node->index);
           }
           node->index = index;
           return idx;
@@ -114,172 +107,164 @@ size_t Router::add_route(const StringRef &pattern, size_t idx, bool wildcard) {
         assert(wildcard_index != -1);
 
         if (node->wildcard_index != -1) {
-          return node->wildcard_index;
+          return as_unsigned(node->wildcard_index);
         }
         node->wildcard_index = wildcard_index;
         return idx;
       }
 
-      if (slen > node->len) {
+      if (pattern.size() > node->s.size()) {
         // We still have pattern to add
-        i += j;
+        pattern = pattern.subspan(n);
 
         continue;
       }
     }
 
-    if (node->len > j) {
+    pattern = pattern.subspan(i);
+
+    if (node->s.size() > i) {
       // node must be split into 2 nodes.  new_node is now the child
       // of node.
-      auto new_node = std::make_unique<RNode>(
-          &node->s[j], node->len - j, node->index, node->wildcard_index);
+      auto new_node = std::make_unique<RNode>(node->s.subspan(i), node->index,
+                                              node->wildcard_index);
       std::swap(node->next, new_node->next);
 
-      node->len = j;
+      node->s = node->s.first(i);
       node->index = -1;
       node->wildcard_index = -1;
 
       add_next_node(node, std::move(new_node));
 
-      if (slen == j) {
+      if (pattern.empty()) {
         node->index = index;
         node->wildcard_index = wildcard_index;
         return idx;
       }
     }
 
-    i += j;
+    assert(!pattern.empty());
 
-    assert(pattern.size() > i);
-    add_node(node, pattern.c_str() + i, pattern.size() - i, index,
-             wildcard_index);
+    add_node(node, pattern, index, wildcard_index);
 
     return idx;
   }
 }
 
-namespace {
-const RNode *match_complete(size_t *offset, const RNode *node,
-                            const char *first, const char *last) {
-  *offset = 0;
+size_t Router::add_route(std::string_view pattern, size_t idx, bool wildcard) {
+  return add_route_internal(pattern, idx, wildcard);
+}
 
-  if (first == last) {
-    return node;
+namespace {
+std::expected<std::tuple<const RNode *, size_t>, Error>
+match_complete(const RNode *node, std::span<const char> pattern) {
+  if (pattern.empty()) {
+    return std::make_tuple(node, 0);
   }
 
-  auto p = first;
-
   for (;;) {
-    auto next_node = find_next_node(node, *p);
-    if (next_node == nullptr) {
-      return nullptr;
+    node = find_next_node(node, pattern[0]);
+    if (!node) {
+      return std::unexpected{Error::ENTITY_NOT_FOUND};
     }
 
-    node = next_node;
-
-    auto n = std::min(node->len, static_cast<size_t>(last - p));
-    if (memcmp(node->s, p, n) != 0) {
-      return nullptr;
+    auto n = std::min(node->s.size(), pattern.size());
+    if (memcmp(node->s.data(), pattern.data(), n) != 0) {
+      return std::unexpected{Error::ENTITY_NOT_FOUND};
     }
-    p += n;
-    if (p == last) {
-      *offset = n;
-      return node;
+
+    pattern = pattern.subspan(n);
+    if (pattern.empty()) {
+      return std::make_tuple(node, n);
     }
   }
 }
 } // namespace
 
 namespace {
-const RNode *match_partial(bool *pattern_is_wildcard, const RNode *node,
-                           size_t offset, const char *first, const char *last) {
-  *pattern_is_wildcard = false;
+std::expected<std::tuple<const RNode *, bool>, Error>
+match_partial(const RNode *node, size_t offset, std::span<const char> pattern) {
+  auto pattern_is_wildcard = false;
 
-  if (first == last) {
-    if (node->len == offset) {
-      return node;
+  if (pattern.empty()) {
+    if (node->s.size() == offset) {
+      return std::make_tuple(node, false);
     }
-    return nullptr;
+    return std::unexpected{Error::ENTITY_NOT_FOUND};
   }
-
-  auto p = first;
 
   const RNode *found_node = nullptr;
 
   if (offset > 0) {
-    auto n = std::min(node->len - offset, static_cast<size_t>(last - first));
-    if (memcmp(node->s + offset, first, n) != 0) {
-      return nullptr;
+    auto n = std::min(node->s.size() - offset, pattern.size());
+    if (memcmp(node->s.data() + offset, pattern.data(), n) != 0) {
+      return std::unexpected{Error::ENTITY_NOT_FOUND};
     }
 
-    p += n;
+    pattern = pattern.subspan(n);
 
-    if (p == last) {
-      if (node->len == offset + n) {
+    if (pattern.empty()) {
+      if (node->s.size() == offset + n) {
         if (node->index != -1) {
-          return node;
+          return std::make_tuple(node, false);
         }
 
         // The last '/' handling, see below.
         node = find_next_node(node, '/');
-        if (node != nullptr && node->index != -1 && node->len == 1) {
-          return node;
+        if (node && node->index != -1 && node->s.size() == 1) {
+          return std::make_tuple(node, false);
         }
 
-        return nullptr;
+        return std::unexpected{Error::ENTITY_NOT_FOUND};
       }
 
       // The last '/' handling, see below.
-      if (node->index != -1 && offset + n + 1 == node->len &&
-          node->s[node->len - 1] == '/') {
-        return node;
+      if (node->index != -1 && offset + n + 1 == node->s.size() &&
+          node->s[node->s.size() - 1] == '/') {
+        return std::make_tuple(node, false);
       }
 
-      return nullptr;
+      return std::unexpected{Error::ENTITY_NOT_FOUND};
     }
 
     if (node->wildcard_index != -1) {
       found_node = node;
-      *pattern_is_wildcard = true;
-    } else if (node->index != -1 && node->s[node->len - 1] == '/') {
+      pattern_is_wildcard = true;
+    } else if (node->index != -1 && node->s[node->s.size() - 1] == '/') {
       found_node = node;
-      *pattern_is_wildcard = false;
+      pattern_is_wildcard = false;
     }
 
-    assert(node->len == offset + n);
+    assert(node->s.size() == offset + n);
   }
 
   for (;;) {
-    auto next_node = find_next_node(node, *p);
-    if (next_node == nullptr) {
-      return found_node;
+    node = find_next_node(node, pattern[0]);
+    if (!node) {
+      return std::make_tuple(found_node, pattern_is_wildcard);
     }
 
-    node = next_node;
-
-    auto n = std::min(node->len, static_cast<size_t>(last - p));
-    if (memcmp(node->s, p, n) != 0) {
-      return found_node;
+    auto n = std::min(node->s.size(), pattern.size());
+    if (memcmp(node->s.data(), pattern.data(), n) != 0) {
+      return std::make_tuple(found_node, pattern_is_wildcard);
     }
 
-    p += n;
+    pattern = pattern.subspan(n);
 
-    if (p == last) {
-      if (node->len == n) {
+    if (pattern.empty()) {
+      if (node->s.size() == n) {
         // Complete match with this node
         if (node->index != -1) {
-          *pattern_is_wildcard = false;
-          return node;
+          return std::make_tuple(node, false);
         }
 
         // The last '/' handling, see below.
         node = find_next_node(node, '/');
-        if (node != nullptr && node->index != -1 && node->len == 1) {
-          *pattern_is_wildcard = false;
-          return node;
+        if (node && node->index != -1 && node->s.size() == 1) {
+          return std::make_tuple(node, false);
         }
 
-        return found_node;
+        return std::make_tuple(found_node, pattern_is_wildcard);
       }
 
       // We allow match without trailing "/" at the end of pattern.
@@ -288,127 +273,112 @@ const RNode *match_partial(bool *pattern_is_wildcard, const RNode *node,
       // request to the directory without trailing slash.  That is if
       // pattern is "/foo/" and path is "/foo", we consider they
       // match.
-      if (node->index != -1 && n + 1 == node->len && node->s[n] == '/') {
-        *pattern_is_wildcard = false;
-        return node;
+      if (node->index != -1 && n + 1 == node->s.size() && node->s[n] == '/') {
+        return std::make_tuple(node, false);
       }
 
-      return found_node;
+      return std::make_tuple(found_node, pattern_is_wildcard);
     }
 
     if (node->wildcard_index != -1) {
       found_node = node;
-      *pattern_is_wildcard = true;
-    } else if (node->index != -1 && node->s[node->len - 1] == '/') {
+      pattern_is_wildcard = true;
+    } else if (node->index != -1 && node->s[node->s.size() - 1] == '/') {
       // This is the case when pattern which ends with "/" is included
       // in query.
       found_node = node;
-      *pattern_is_wildcard = false;
+      pattern_is_wildcard = false;
     }
 
-    assert(node->len == n);
+    assert(node->s.size() == n);
   }
 }
 } // namespace
 
-ssize_t Router::match(const StringRef &host, const StringRef &path) const {
-  const RNode *node;
-  size_t offset;
+std::expected<size_t, Error> Router::match(std::string_view host,
+                                           std::string_view path) const {
+  auto rv = match_complete(&root_, host);
+  if (!rv) {
+    return std::unexpected{rv.error()};
+  }
 
-  node = match_complete(&offset, &root_, std::begin(host), std::end(host));
-  if (node == nullptr) {
-    return -1;
+  auto [node, offset] = *rv;
+
+  auto prv = match_partial(node, offset, path);
+  if (!prv) {
+    return std::unexpected{prv.error()};
   }
 
   bool pattern_is_wildcard;
-  node = match_partial(&pattern_is_wildcard, node, offset, std::begin(path),
-                       std::end(path));
-  if (node == nullptr || node == &root_) {
-    return -1;
+  std::tie(node, pattern_is_wildcard) = *prv;
+
+  if (!node || node == &root_) {
+    return std::unexpected{Error::ENTITY_NOT_FOUND};
   }
 
-  return pattern_is_wildcard ? node->wildcard_index : node->index;
+  auto idx = pattern_is_wildcard ? node->wildcard_index : node->index;
+  if (idx == -1) {
+    return std::unexpected{Error::ENTITY_NOT_FOUND};
+  }
+
+  return as_unsigned(idx);
 }
 
-ssize_t Router::match(const StringRef &s) const {
-  const RNode *node;
-  size_t offset;
-
-  node = match_complete(&offset, &root_, std::begin(s), std::end(s));
-  if (node == nullptr) {
-    return -1;
+std::expected<size_t, Error> Router::match(std::string_view s) const {
+  auto rv = match_complete(&root_, s);
+  if (!rv) {
+    return std::unexpected{rv.error()};
   }
 
-  if (node->len != offset) {
-    return -1;
+  auto [node, offset] = *rv;
+
+  if (node->s.size() != offset || node->index == -1) {
+    return std::unexpected{Error::ENTITY_NOT_FOUND};
   }
 
-  return node->index;
+  return as_unsigned(node->index);
 }
 
 namespace {
-const RNode *match_prefix(size_t *nread, const RNode *node, const char *first,
-                          const char *last) {
-  if (first == last) {
-    return nullptr;
+std::expected<std::tuple<const RNode *, std::string_view>, Error>
+match_prefix(const RNode *node, std::span<const char> pattern) {
+  if (pattern.empty()) {
+    return std::unexpected{Error::ENTITY_NOT_FOUND};
   }
 
-  auto p = first;
-
   for (;;) {
-    auto next_node = find_next_node(node, *p);
-    if (next_node == nullptr) {
-      return nullptr;
+    node = find_next_node(node, pattern[0]);
+    if (!node || node->s.size() > pattern.size() ||
+        memcmp(node->s.data(), pattern.data(), node->s.size()) != 0) {
+      return std::unexpected{Error::ENTITY_NOT_FOUND};
     }
 
-    node = next_node;
+    pattern = pattern.subspan(node->s.size());
 
-    auto n = std::min(node->len, static_cast<size_t>(last - p));
-    if (memcmp(node->s, p, n) != 0) {
-      return nullptr;
+    if (node->index != -1) {
+      return std::make_tuple(node, as_string_view(pattern));
     }
 
-    p += n;
-
-    if (p != last) {
-      if (node->index != -1) {
-        *nread = p - first;
-        return node;
-      }
-      continue;
+    if (pattern.empty()) {
+      return std::unexpected{Error::ENTITY_NOT_FOUND};
     }
-
-    if (node->len == n) {
-      *nread = p - first;
-      return node;
-    }
-
-    return nullptr;
   }
 }
 } // namespace
 
-ssize_t Router::match_prefix(size_t *nread, const RNode **last_node,
-                             const StringRef &s) const {
-  if (*last_node == nullptr) {
-    *last_node = &root_;
+std::expected<std::tuple<const RNode *, std::string_view>, Error>
+Router::match_prefix(const RNode *start_node, std::string_view s) const {
+  if (!start_node) {
+    start_node = &root_;
   }
 
-  auto node =
-      ::shrpx::match_prefix(nread, *last_node, std::begin(s), std::end(s));
-  if (node == nullptr) {
-    return -1;
-  }
-
-  *last_node = node;
-
-  return node->index;
+  return ::shrpx::match_prefix(start_node, s);
 }
 
 namespace {
 void dump_node(const RNode *node, int depth) {
-  fprintf(stderr, "%*ss='%.*s', len=%zu, index=%zd\n", depth, "",
-          (int)node->len, node->s, node->len, node->index);
+  std::println(stderr, "{:{}}s='{}', len={}, index={}", "", depth,
+               as_string_view(node->s), node->s.size(), node->index);
   for (auto &nd : node->next) {
     dump_node(nd.get(), depth + 4);
   }

@@ -36,7 +36,7 @@ for cxx in builder.targets:
     'nghttp2_session.c',
     'nghttp2_submit.c',
     'nghttp2_helper.c',
-    'nghttp2_npn.c',
+    'nghttp2_alpn.c',
     'nghttp2_hd.c',
     'nghttp2_hd_huffman.c',
     'nghttp2_hd_huffman_data.c',
@@ -47,8 +47,11 @@ for cxx in builder.targets:
     'nghttp2_mem.c',
     'nghttp2_http.c',
     'nghttp2_rcbuf.c',
+    'nghttp2_extpri.c',
+    'nghttp2_ratelim.c',
+    'nghttp2_time.c',
     'nghttp2_debug.c',
-    'nghttp2_ksl.c',
+    'sfparse.c',
   ]
 
   rvalue[binary.compiler.target.arch] = builder.Add(binary)

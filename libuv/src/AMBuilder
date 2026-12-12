@@ -12,7 +12,7 @@ for cxx in builder.targets:
   ]
 
   if binary.compiler.target.platform == 'linux':
-    binary.compiler.defines += ['_GNU_SOURCE']
+    binary.compiler.defines += ['_GNU_SOURCE', '_POSIX_C_SOURCE=200112']
 
   if binary.compiler.family == 'clang':
     # https://llvm.org/bugs/show_bug.cgi?id=16428
@@ -25,6 +25,8 @@ for cxx in builder.targets:
     'inet.c',
     'random.c',
     'strscpy.c',
+    'strtok.c',
+    'thread-common.c',
     'threadpool.c',
     'timer.c',
     'uv-common.c',
@@ -85,9 +87,7 @@ for cxx in builder.targets:
 
     if binary.compiler.target.platform == 'linux':
       binary.sources += [
-        'unix/linux-core.c',
-        'unix/linux-inotify.c',
-        'unix/linux-syscalls.c',
+        'unix/linux.c',
         'unix/procfs-exepath.c',
         'unix/random-getrandom.c',
         'unix/random-sysctl-linux.c',

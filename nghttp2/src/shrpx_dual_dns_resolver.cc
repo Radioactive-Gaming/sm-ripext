@@ -26,8 +26,8 @@
 
 namespace shrpx {
 
-DualDNSResolver::DualDNSResolver(struct ev_loop *loop)
-    : resolv4_(loop), resolv6_(loop) {
+DualDNSResolver::DualDNSResolver(struct ev_loop *loop, int family)
+  : family_(family), resolv4_(loop), resolv6_(loop) {
   auto cb = [this](DNSResolverStatus, const Address *) {
     Address result;
 
@@ -44,20 +44,36 @@ DualDNSResolver::DualDNSResolver(struct ev_loop *loop)
     cb(status, &result);
   };
 
-  resolv4_.set_complete_cb(cb);
-  resolv6_.set_complete_cb(cb);
+  assert(family_ == AF_UNSPEC || family_ == AF_INET || family_ == AF_INET6);
+
+  if (family_ == AF_UNSPEC || family_ == AF_INET) {
+    resolv4_.set_complete_cb(cb);
+  }
+  if (family_ == AF_UNSPEC || family_ == AF_INET6) {
+    resolv6_.set_complete_cb(cb);
+  }
 }
 
-int DualDNSResolver::resolve(const StringRef &host) {
-  int rv4, rv6;
-  rv4 = resolv4_.resolve(host, AF_INET);
-  rv6 = resolv6_.resolve(host, AF_INET6);
+std::expected<void, Error> DualDNSResolver::resolve(std::string_view host) {
+  switch (family_) {
+  case AF_UNSPEC: {
+    auto rv4 = resolv4_.resolve(host, AF_INET);
+    auto rv6 = resolv6_.resolve(host, AF_INET6);
 
-  if (rv4 != 0 && rv6 != 0) {
-    return -1;
+    if (!rv4 && !rv6) {
+      return rv4;
+    }
+
+    return {};
   }
-
-  return 0;
+  case AF_INET:
+    return resolv4_.resolve(host, AF_INET);
+  case AF_INET6:
+    return resolv6_.resolve(host, AF_INET6);
+  default:
+    assert(0);
+    abort();
+  }
 }
 
 CompleteCb DualDNSResolver::get_complete_cb() const { return complete_cb_; }

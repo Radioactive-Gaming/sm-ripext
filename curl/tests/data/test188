@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="US-ASCII"?>
 <testcase>
 <info>
 <keywords>
@@ -9,17 +10,16 @@ followlocation
 </keywords>
 </info>
 
-# Server-side
 <reply>
 <data>
 HTTP/1.1 301 OK swsbounce
-Location: /188
+Location: /%TESTNUMBER
 Content-Length: 3
 
 OK
 </data>
 <data1>
-HTTP/1.1 200 OK 
+HTTP/1.1 200 OK%SP
 Connection: close
 Content-Length: 15
 Content-Range: bytes 50-
@@ -29,10 +29,10 @@ Actual content
 
 <datacheck>
 HTTP/1.1 301 OK swsbounce
-Location: /188
+Location: /%TESTNUMBER
 Content-Length: 3
 
-HTTP/1.1 200 OK 
+HTTP/1.1 200 OK%SP
 Connection: close
 Content-Length: 15
 Content-Range: bytes 50-
@@ -42,29 +42,27 @@ Actual content
 
 </reply>
 
-# Client-side
 <client>
 <server>
 http
 </server>
- <name>
+<name>
 HTTP GET with resume and redirect
- </name>
- <command>
-http://%HOSTIP:%HTTPPORT/188 -C 50 -L
+</name>
+<command>
+http://%HOSTIP:%HTTPPORT/%TESTNUMBER -C 50 -L
 </command>
 </client>
 
-# Verify data after the test has been "shot"
 <verify>
-<protocol>
-GET /188 HTTP/1.1
+<protocol crlf="headers">
+GET /%TESTNUMBER HTTP/1.1
 Host: %HOSTIP:%HTTPPORT
 Range: bytes=50-
 User-Agent: curl/%VERSION
 Accept: */*
 
-GET /188 HTTP/1.1
+GET /%TESTNUMBER HTTP/1.1
 Host: %HOSTIP:%HTTPPORT
 Range: bytes=50-
 User-Agent: curl/%VERSION
