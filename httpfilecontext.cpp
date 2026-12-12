@@ -42,17 +42,17 @@ HTTPFileContext::~HTTPFileContext()
 	forwards->ReleaseForward(forward);
 
 	// Ensure the file handle is always closed even if the context is destroyed before OnCompleted() runs
-	if (file != NULL)
+	if (file != nullptr)
 	{
 		fclose(file);
-		file = NULL;
+		file = nullptr;
 	}
 
 	// Guard curl_easy_cleanup in case this context is destroyed prior to InitCurl()
-	if (curl != NULL)
+	if (curl != nullptr)
 	{
 		curl_easy_cleanup(curl);
-		curl = NULL;
+		curl = nullptr;
 	}
 
 	curl_slist_free_all(headers);
@@ -62,7 +62,7 @@ HTTPFileContext::~HTTPFileContext()
 bool HTTPFileContext::InitCurl()
 {
 	curl = curl_easy_init();
-	if (curl == NULL)
+	if (curl == nullptr)
 	{
 		smutils->LogError(myself, "Could not initialize cURL session.");
 		return false;
@@ -72,7 +72,7 @@ bool HTTPFileContext::InitCurl()
 	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path.c_str());
 
 	file = fopen(realpath, isUpload ? "rb" : "wb");
-	if (file == NULL)
+	if (file == nullptr)
 	{
 		smutils->LogError(myself, "Could not open file %s.", path.c_str());
 		return false;
@@ -134,10 +134,10 @@ bool HTTPFileContext::InitCurl()
 void HTTPFileContext::OnCompleted()
 {
 	// Flush and close the file handle before notifying SourcePawn plugins so the file is unlocked on disk
-	if (file != NULL)
+	if (file != nullptr)
 	{
 		fclose(file);
-		file = NULL;
+		file = nullptr;
 	}
 
 	/* Return early if the plugin was unloaded while the thread was running */
@@ -152,7 +152,7 @@ void HTTPFileContext::OnCompleted()
 	forward->PushCell(status);
 	forward->PushCell(value);
 	forward->PushString(error);
-	forward->Execute(NULL);
+	forward->Execute(nullptr);
 }
 
 off_t FileSize(FILE *fd)

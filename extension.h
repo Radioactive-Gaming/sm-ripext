@@ -45,8 +45,8 @@ public:
 	virtual void OnCompleted() = 0;
 	virtual ~IHTTPContext() {}
 
-	// Initialize to NULL so destructors can safely clean up contexts deleted prior to InitCurl()
-	CURL *curl = NULL;
+	// Initialize to nullptr so destructors can safely clean up contexts deleted prior to InitCurl()
+	CURL *curl = nullptr;
 };
 
 
@@ -74,11 +74,11 @@ struct CurlContext {
 
 struct HTTPResponse {
 	long status = 0;
-	json_t *data = NULL;
+	json_t *data = nullptr;
 	Handle_t hndlData = BAD_HANDLE;
 	HTTPHeaderMap headers;
 
-	char *body = NULL;
+	char *body = nullptr;
 	size_t size = 0;
 };
 
@@ -92,8 +92,8 @@ struct JSONObjectKeys {
 
 	void Next()
 	{
-		// Guard against advancing a NULL iterator at the end of the object
-		if (iter != NULL)
+		// Guard against advancing a nullptr iterator at the end of the object
+		if (iter != nullptr)
 		{
 			iter = json_object_iter_next(object, iter);
 		}

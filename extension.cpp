@@ -140,7 +140,7 @@ static int CurlSocketCallback(CURL * /*curl*/, curl_socket_t socket, int action,
 				context = (CurlContext *)socketdata;
 				context->Destroy();
 
-				curl_multi_assign(g_Curl, socket, NULL);
+				curl_multi_assign(g_Curl, socket, nullptr);
 			}
 			break;
 	}
@@ -194,9 +194,9 @@ static void AsyncStopLoop(uv_async_t * /*handle*/)
 	// Stop the timeout timer and close all persistent libuv handles so uv_run() can exit cleanly
 	// once all close callbacks have completed (preventing UV_EBUSY in uv_loop_close)
 	uv_timer_stop(&g_Timeout);
-	uv_close((uv_handle_t *)&g_Timeout, NULL);
-	uv_close((uv_handle_t *)&g_AsyncPerformRequests, NULL);
-	uv_close((uv_handle_t *)&g_AsyncStopLoop, NULL);
+	uv_close((uv_handle_t *)&g_Timeout, nullptr);
+	uv_close((uv_handle_t *)&g_AsyncPerformRequests, nullptr);
+	uv_close((uv_handle_t *)&g_AsyncStopLoop, nullptr);
 }
 
 static void FrameHook(bool /*simulating*/)
@@ -256,28 +256,28 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
 	uv_timer_init(g_Loop, &g_Timeout);
 	uv_async_init(g_Loop, &g_AsyncPerformRequests, &AsyncPerformRequests);
 	uv_async_init(g_Loop, &g_AsyncStopLoop, &AsyncStopLoop);
-	uv_thread_create(&g_Thread, &EventLoop, NULL);
+	uv_thread_create(&g_Thread, &EventLoop, nullptr);
 
 	/* Set up access rights for the 'HTTPRequest' handle type */
 	HandleAccess haHTTPRequest;
-	handlesys->InitAccessDefaults(NULL, &haHTTPRequest);
+	handlesys->InitAccessDefaults(nullptr, &haHTTPRequest);
 	haHTTPRequest.access[HandleAccess_Delete] = 0;
 
 	/* Set up access rights for the 'HTTPResponse' handle type */
 	HandleAccess haHTTPResponse;
-	handlesys->InitAccessDefaults(NULL, &haHTTPResponse);
+	handlesys->InitAccessDefaults(nullptr, &haHTTPResponse);
 	haHTTPResponse.access[HandleAccess_Clone] = HANDLE_RESTRICT_IDENTITY;
 
 	/* Set up access rights for the 'JSON' handle type */
 	HandleAccess haJSON;
-	handlesys->InitAccessDefaults(NULL, &haJSON);
+	handlesys->InitAccessDefaults(nullptr, &haJSON);
 	haJSON.access[HandleAccess_Delete] = 0;
 
-	htHTTPClient = handlesys->CreateType("HTTPClient", &g_HTTPClientHandler, 0, NULL, NULL, myself->GetIdentity(), NULL);
-	htHTTPRequest = handlesys->CreateType("HTTPRequest", &g_HTTPRequestHandler, 0, NULL, &haHTTPRequest, myself->GetIdentity(), NULL);
-	htHTTPResponse = handlesys->CreateType("HTTPResponse", &g_HTTPResponseHandler, 0, NULL, &haHTTPResponse, myself->GetIdentity(), NULL);
-	htJSON = handlesys->CreateType("JSON", &g_JSONHandler, 0, NULL, &haJSON, myself->GetIdentity(), NULL);
-	htJSONObjectKeys = handlesys->CreateType("JSONObjectKeys", &g_JSONObjectKeysHandler, 0, NULL, NULL, myself->GetIdentity(), NULL);
+	htHTTPClient = handlesys->CreateType("HTTPClient", &g_HTTPClientHandler, 0, nullptr, nullptr, myself->GetIdentity(), nullptr);
+	htHTTPRequest = handlesys->CreateType("HTTPRequest", &g_HTTPRequestHandler, 0, nullptr, &haHTTPRequest, myself->GetIdentity(), nullptr);
+	htHTTPResponse = handlesys->CreateType("HTTPResponse", &g_HTTPResponseHandler, 0, nullptr, &haHTTPResponse, myself->GetIdentity(), nullptr);
+	htJSON = handlesys->CreateType("JSON", &g_JSONHandler, 0, nullptr, &haJSON, myself->GetIdentity(), nullptr);
+	htJSONObjectKeys = handlesys->CreateType("JSONObjectKeys", &g_JSONObjectKeysHandler, 0, nullptr, nullptr, myself->GetIdentity(), nullptr);
 
 	smutils->AddGameFrameHook(&FrameHook);
 	smutils->BuildPath(Path_SM, caBundlePath, sizeof(caBundlePath), SM_RIPEXT_CA_BUNDLE_PATH);
@@ -291,19 +291,19 @@ void RipExt::SDK_OnUnload()
 	smutils->RemoveGameFrameHook(&FrameHook);
 
 	// Signal the libuv worker thread to close all handles and exit uv_run() naturally
-	if (g_Loop != NULL)
+	if (g_Loop != nullptr)
 	{
 		uv_async_send(&g_AsyncStopLoop);
 		uv_thread_join(&g_Thread);
 		uv_loop_close(g_Loop);
-		g_Loop = NULL;
+		g_Loop = nullptr;
 	}
 
 	// Clean up libcurl multi handle and global state
-	if (g_Curl != NULL)
+	if (g_Curl != nullptr)
 	{
 		curl_multi_cleanup(g_Curl);
-		g_Curl = NULL;
+		g_Curl = nullptr;
 	}
 	curl_global_cleanup();
 
