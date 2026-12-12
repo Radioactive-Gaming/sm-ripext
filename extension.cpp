@@ -193,24 +193,39 @@ static void AsyncStopLoop(uv_async_t *handle)
 	uv_stop(g_Loop);
 }
 
-static void FrameHook(bool simulating)
+static void FrameHook(bool /*simulating*/)
 {
-	if (!g_RequestQueue.Empty())
+	// Lock g_RequestQueue before checking Empty() to avoid a data race with the libuv worker thread
+	g_RequestQueue.Lock();
+	bool hasPendingRequests = !g_RequestQueue.Empty();
+	g_RequestQueue.Unlock();
+
+	if (hasPendingRequests)
 	{
 		uv_async_send(&g_AsyncPerformRequests);
 	}
 
-	if (!g_CompletedRequestQueue.Empty())
+	// Drain up to MAX_PROCESS completed requests per game tick without holding the queue lock
+	// while executing SourcePawn completion callbacks
+	int count = 0;
+	while (count < MAX_PROCESS)
 	{
 		g_CompletedRequestQueue.Lock();
+		if (g_CompletedRequestQueue.Empty())
+		{
+			g_CompletedRequestQueue.Unlock();
+			break;
+		}
 		IHTTPContext *context = g_CompletedRequestQueue.Pop();
+		g_CompletedRequestQueue.Unlock();
 
+		// Execute plugin callback and free context outside the lock so the libuv thread is never blocked
 		context->OnCompleted();
 		delete context;
-
-		g_CompletedRequestQueue.Unlock();
+		count++;
 	}
 }
+
 
 bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool late)
 {
