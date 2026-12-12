@@ -28,6 +28,43 @@ static size_t IgnoreResponseBody(void * /*body*/, size_t size, size_t nmemb, voi
 	return size * nmemb;
 }
 
+// Reject absolute paths, drive-letter prefixes, and '..' directory traversal segments
+static bool IsUnsafeGamePath(std::string_view path)
+{
+	if (path.empty())
+	{
+		return true;
+	}
+
+	// Reject leading path separators or Windows drive-letter prefixes (e.g. "C:\...")
+	if (path.front() == '/' || path.front() == '\\' || (path.size() >= 2 && path[1] == ':'))
+	{
+		return true;
+	}
+
+	size_t pos = 0;
+	while (pos <= path.size())
+	{
+		size_t next = path.find_first_of("/\\", pos);
+		std::string_view segment = (next == std::string_view::npos)
+			? path.substr(pos)
+			: path.substr(pos, next - pos);
+
+		if (segment == "..")
+		{
+			return true;
+		}
+
+		if (next == std::string_view::npos)
+		{
+			break;
+		}
+		pos = next + 1;
+	}
+
+	return false;
+}
+
 // Construct member std::strings directly from std::string_view arguments
 HTTPFileContext::HTTPFileContext(bool isUpload, std::string_view url, std::string_view path,
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
@@ -63,14 +100,22 @@ HTTPFileContext::~HTTPFileContext()
 
 bool HTTPFileContext::InitCurl()
 {
+	if (IsUnsafeGamePath(path))
+	{
+		smutils->LogError(myself, "Rejected unsafe file path: %s", path.c_str());
+		return false;
+	}
+
+	char realpath[PLATFORM_MAX_PATH];
+	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path.c_str());
+
 	curl = curl_easy_init();
 	if (curl == nullptr)
 	{
 		smutils->LogError(myself, "Could not initialize cURL session.");
 		return false;
 	}
-
-	char realpath[PLATFORM_MAX_PATH];
+	
 	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path.c_str());
 
 	file = fopen(realpath, isUpload ? "rb" : "wb");
