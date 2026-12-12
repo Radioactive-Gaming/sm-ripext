@@ -57,22 +57,39 @@ static size_t ReceiveResponseHeader(char *buffer, size_t size, size_t nmemb, voi
 	size_t total = size * nmemb;
 	struct HTTPResponse *response = (struct HTTPResponse *)userdata;
 
-	char header[CURL_MAX_HTTP_HEADER] = {'\0'};
-	strncat(header, buffer, total - 2); // Strip CRLF
+	// Strip trailing CR and LF characters safely without risking size_t underflow
+	size_t len = total;
+	while (len > 0 && (buffer[len - 1] == '\r' || buffer[len - 1] == '\n'))
+	{
+		len--;
+	}
 
-	const char *match = strstr(header, ": ");
-	if (match == NULL)
+	// Ignore empty lines (such as the blank separator line between headers and body)
+	if (len == 0)
 	{
 		return total;
 	}
 
-	std::string name(header, match - header);
-	std::string value(match + 2);
+	// Construct a bounded std::string directly from the buffer slice to avoid fixed-size stack overflows
+	std::string line(buffer, len);
 
+	// Find the colon delimiter separating the header field name and value
+	size_t colon = line.find(':');
+	if (colon == std::string::npos)
+	{
+		return total;
+	}
+
+	// Lowercase the header name for case-insensitive lookup in HTTPHeaderMap
+	std::string name = line.substr(0, colon);
 	for (size_t i = 0; i < name.size(); i++)
 	{
-		name[i] = tolower(name[i]);
+		name[i] = static_cast<char>(tolower(static_cast<unsigned char>(name[i])));
 	}
+
+	// Skip optional leading whitespace (OWS: SP / HTAB) after the colon per RFC 9110
+	size_t valueStart = line.find_first_not_of(" \t", colon + 1);
+	std::string value = (valueStart == std::string::npos) ? "" : line.substr(valueStart);
 
 	response->headers.replace(name.c_str(), std::move(value));
 
@@ -87,6 +104,13 @@ HTTPRequestContext::HTTPRequestContext(const std::string &method, const std::str
 	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout), maxSendSpeed(maxSendSpeed),
 	maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth), username(username), password(password)
 {
+	// Guard curl_easy_cleanup in case this context is destroyed prior to InitCurl()
+	if (curl != NULL)
+	{
+		curl_easy_cleanup(curl);
+		curl = NULL;
+	}
+
 	if (data != NULL)
 	{
 		body = json_dumps(data, 0);
