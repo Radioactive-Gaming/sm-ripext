@@ -27,7 +27,7 @@ static size_t WriteResponseBody(void *body, size_t size, size_t nmemb, void *use
 	// Use C++ static_cast and drop redundant C 'struct' tag
 	auto *response = static_cast<HTTPResponse *>(userdata);
 
-	char *temp = (char *)realloc(response->body, response->size + total + 1);
+	char *temp = static_cast<char *>(realloc(response->body, response->size + total + 1));
 	if (temp == nullptr)
 	{
 		return 0;

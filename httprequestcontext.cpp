@@ -24,7 +24,7 @@
 static size_t ReadRequestBody(void *body, size_t size, size_t nmemb, void *userdata)
 {
 	size_t total = size * nmemb;
-	HTTPRequestContext *context = (HTTPRequestContext *)userdata;
+	auto *context = static_cast<HTTPRequestContext *>(userdata);
 	size_t to_copy = (context->size - context->pos < total) ? context->size - context->pos : total;
 
 	memcpy(body, &(context->body[context->pos]), to_copy);
@@ -39,7 +39,7 @@ static size_t WriteResponseBody(char *body, size_t size, size_t nmemb, void *use
 	// Use C++ static_cast and drop redundant C 'struct' tag
 	auto *response = static_cast<HTTPResponse *>(userdata);
 
-	char *temp = (char *)realloc(response->body, response->size + total + 1);
+	char *temp = static_cast<char *>(realloc(response->body, response->size + total + 1));
 	if (temp == nullptr)
 	{
 		return 0;
@@ -145,18 +145,18 @@ bool HTTPRequestContext::InitCurl()
 	if (method.compare("POST") == 0)
 	{
 		curl_easy_setopt(curl, CURLOPT_POST, 1L);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t) size);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("PUT") == 0)
 	{
 		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
-		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t) size);
+		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("PATCH") == 0)
 	{
 		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
 		curl_easy_setopt(curl, CURLOPT_POST, 1L);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t) size);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("DELETE") == 0)
 	{

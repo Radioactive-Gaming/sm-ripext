@@ -26,7 +26,7 @@
 #include <mutex>
 
 // Limit the max processing request per tick
-#define MAX_PROCESS 10
+constexpr int MAX_PROCESS = 10;
 
 RipExt g_RipExt;		/**< Global singleton for extension's main interface */
 
@@ -95,7 +95,7 @@ static void PerformRequests(uv_timer_t * /*handle*/)
 
 static void CurlSocketActivity(uv_poll_t *handle, int /*status*/, int events)
 {
-	CurlContext *context = (CurlContext *)handle->data;
+	auto *context = static_cast<CurlContext *>(handle->data);
 	int flags = 0;
 
 	if (events & UV_READABLE)
@@ -123,7 +123,7 @@ static int CurlSocketCallback(CURL * /*curl*/, curl_socket_t socket, int action,
 		case CURL_POLL_IN:
 		case CURL_POLL_OUT:
 		case CURL_POLL_INOUT:
-			context = socketdata ? (CurlContext *)socketdata : new CurlContext(socket);
+			context = socketdata ? static_cast<CurlContext *>(socketdata) : new CurlContext(socket);
 			curl_multi_assign(g_Curl, socket, context);
 
 			if (action != CURL_POLL_IN)
@@ -140,7 +140,7 @@ static int CurlSocketCallback(CURL * /*curl*/, curl_socket_t socket, int action,
 		case CURL_POLL_REMOVE:
 			if (socketdata)
 			{
-				context = (CurlContext *)socketdata;
+				context = static_cast<CurlContext *>(socketdata);
 				context->Destroy();
 
 				curl_multi_assign(g_Curl, socket, nullptr);
@@ -191,9 +191,9 @@ static void AsyncStopLoop(uv_async_t * /*handle*/)
 	// Stop the timeout timer and close all persistent libuv handles so uv_run() can exit cleanly
 	// once all close callbacks have completed (preventing UV_EBUSY in uv_loop_close)
 	uv_timer_stop(&g_Timeout);
-	uv_close((uv_handle_t *)&g_Timeout, nullptr);
-	uv_close((uv_handle_t *)&g_AsyncPerformRequests, nullptr);
-	uv_close((uv_handle_t *)&g_AsyncStopLoop, nullptr);
+	uv_close(reinterpret_cast<uv_handle_t *>(&g_Timeout), nullptr);
+	uv_close(reinterpret_cast<uv_handle_t *>(&g_AsyncPerformRequests), nullptr);
+	uv_close(reinterpret_cast<uv_handle_t *>(&g_AsyncStopLoop), nullptr);
 }
 
 static void FrameHook([[maybe_unused]] bool simulating)
@@ -341,12 +341,12 @@ void AddRequestToQueue(IHTTPContext *context)
 // Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
 void HTTPClientHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
-	delete (HTTPClient *)object;
+	delete static_cast<HTTPClient *>(object);
 }
 
 void HTTPRequestHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
-	delete (HTTPRequest *)object;
+	delete static_cast<HTTPRequest *>(object);
 }
 
 void HTTPResponseHandler::OnHandleDestroy(HandleType_t /*type*/, void * /*object*/)
@@ -356,7 +356,7 @@ void HTTPResponseHandler::OnHandleDestroy(HandleType_t /*type*/, void * /*object
 
 void JSONHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
-	json_decref((json_t *)object);
+	json_decref(static_cast<json_t *>(object));
 }
 
 void JSONObjectKeysHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)

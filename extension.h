@@ -31,12 +31,13 @@
 #include <uv.h>
 #include "smsdk_ext.h"
 
-#define SM_RIPEXT_CA_BUNDLE_PATH "configs/ripext/ca-bundle.crt"
-#define SM_RIPEXT_USER_AGENT "sm-ripext/" SMEXT_CONF_VERSION
+// Use C++17 constexpr constants instead of preprocessor macros
+constexpr char SM_RIPEXT_CA_BUNDLE_PATH[] = "configs/ripext/ca-bundle.crt";
+constexpr char SM_RIPEXT_USER_AGENT[] = "sm-ripext/" SMEXT_CONF_VERSION;
 
 extern uv_loop_t *g_Loop;
 
-typedef StringHashMap<std::string> HTTPHeaderMap;
+using HTTPHeaderMap = StringHashMap<std::string>;
 
 class IHTTPContext
 {
@@ -60,12 +61,12 @@ struct CurlContext {
 	void Destroy()
 	{
 		uv_poll_stop(&poll_handle);
-		uv_close((uv_handle_t *)&poll_handle, OnClosed);
+		uv_close(reinterpret_cast<uv_handle_t *>(&poll_handle), OnClosed);
 	}
 
 	static void OnClosed(uv_handle_t *handle)
 	{
-		delete (CurlContext *)handle->data;
+		delete static_cast<CurlContext *>(handle->data);
 	}
 
 	curl_socket_t socket;
