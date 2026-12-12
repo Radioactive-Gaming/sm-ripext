@@ -79,15 +79,13 @@ const std::string HTTPRequest::BuildURL() const
 	// If the base URL already contains a query string ('?'), replace the leading '?' in query with '&'
 	if (!query.empty())
 	{
+		std::string_view queryView(query);
 		if (url.find('?') != std::string::npos)
 		{
+			queryView.remove_prefix(1);
 			url.push_back('&');
-			url.append(query, 1, std::string::npos);
 		}
-		else
-		{
-			url.append(query);
-		}
+		url.append(queryView);
 	}
 
 	return url;

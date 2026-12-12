@@ -23,7 +23,7 @@
 #include "httprequestcontext.h"
 #include "httpfilecontext.h"
 
-const std::string HTTPClient::BuildURL(const std::string &endpoint) const
+const std::string HTTPClient::BuildURL(std::string_view endpoint) const
 {
 	std::string url(this->baseURL);
 
@@ -36,7 +36,8 @@ const std::string HTTPClient::BuildURL(const std::string &endpoint) const
 
 		if (baseEndsWithSlash && endpointStartsWithSlash)
 		{
-			url.append(endpoint, 1, std::string::npos);
+			endpoint.remove_prefix(1);
+			url.append(endpoint);
 		}
 		else if (!baseEndsWithSlash && !endpointStartsWithSlash)
 		{

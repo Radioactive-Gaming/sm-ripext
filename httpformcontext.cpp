@@ -45,39 +45,41 @@ static size_t ReceiveResponseHeader(char *buffer, size_t size, size_t nmemb, voi
 	size_t total = size * nmemb;
 	struct HTTPResponse *response = (struct HTTPResponse *)userdata;
 
-	// Strip trailing CR and LF characters safely without risking size_t underflow
-	size_t len = total;
-	while (len > 0 && (buffer[len - 1] == '\r' || buffer[len - 1] == '\n'))
+	// Use std::string_view to slice the header line and field components without temporary allocations
+	std::string_view line(buffer, total);
+
+	// Strip trailing CR and LF characters safely
+	while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
 	{
-		len--;
+		line.remove_suffix(1);
 	}
 
 	// Ignore empty lines (such as the blank separator line between headers and body)
-	if (len == 0)
+	if (line.empty())
 	{
 		return total;
 	}
 
-	// Construct a bounded std::string directly from the buffer slice to avoid fixed-size stack overflows
-	std::string line(buffer, len);
-
 	// Find the colon delimiter separating the header field name and value
 	size_t colon = line.find(':');
-	if (colon == std::string::npos)
+	if (colon == std::string_view::npos)
 	{
 		return total;
 	}
 
 	// Lowercase the header name for case-insensitive lookup in HTTPHeaderMap
-	std::string name = line.substr(0, colon);
-	for (size_t i = 0; i < name.size(); i++)
+	std::string name(line.substr(0, colon));
+	for (char &ch : name)
 	{
-		name[i] = static_cast<char>(tolower(static_cast<unsigned char>(name[i])));
+		ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
 	}
 
 	// Skip optional leading whitespace (OWS: SP / HTAB) after the colon per RFC 9110
-	size_t valueStart = line.find_first_not_of(" \t", colon + 1);
-	std::string value = (valueStart == std::string::npos) ? "" : line.substr(valueStart);
+	std::string_view valueView = line.substr(colon + 1);
+	size_t valueStart = valueView.find_first_not_of(" \t");
+	std::string value = (valueStart == std::string_view::npos)
+		? std::string()
+		: std::string(valueView.substr(valueStart));
 
 	response->headers.replace(name.c_str(), std::move(value));
 
