@@ -23,6 +23,7 @@
 #include "httpclient.h"
 #include "httprequest.h"
 #include "queue.h"
+#include <atomic>
 #include <mutex>
 
 // Limit the max processing request per tick
@@ -34,6 +35,10 @@ SMEXT_LINK(&g_RipExt);
 
 LockedQueue<IHTTPContext *> g_RequestQueue;
 LockedQueue<IHTTPContext *> g_CompletedRequestQueue;
+
+// Track queue sizes atomically so FrameHook() avoids acquiring mutexes on idle server ticks
+std::atomic<size_t> g_PendingRequestCount{0};
+std::atomic<size_t> g_CompletedRequestCount{0};
 
 CURLM *g_Curl;
 uv_loop_t *g_Loop;
@@ -76,10 +81,11 @@ static void CheckCompletedRequests()
 		IHTTPContext *context = nullptr;
 		curl_easy_getinfo(curl, CURLINFO_PRIVATE, &context);
 
-		// Use C++17 std::scoped_lock for RAII mutex management
+		// Use C++17 std::scoped_lock for RAII mutex management and publish count atomically
 		{
 			std::scoped_lock lock(g_CompletedRequestQueue);
 			g_CompletedRequestQueue.Push(context);
+			g_CompletedRequestCount.fetch_add(1, std::memory_order_release);
 		}
 	}
 }
@@ -175,6 +181,7 @@ static void AsyncPerformRequests([[maybe_unused]] uv_async_t *handle)
 	while (!g_RequestQueue.Empty())
 	{
 		IHTTPContext *context = g_RequestQueue.Pop();
+		g_PendingRequestCount.fetch_sub(1, std::memory_order_relaxed);
 		if (context->InitCurl())
 		{
 			curl_multi_add_handle(g_Curl, context->curl);
@@ -198,16 +205,15 @@ static void AsyncStopLoop(uv_async_t * /*handle*/)
 
 static void FrameHook([[maybe_unused]] bool simulating)
 {
-	// Use C++17 std::scoped_lock to safely check g_RequestQueue without a data race
-	bool hasPendingRequests = false;
-	{
-		std::scoped_lock lock(g_RequestQueue);
-		hasPendingRequests = !g_RequestQueue.Empty();
-	}
-
-	if (hasPendingRequests)
+	// Fast lock-free check so idle server ticks never touch a mutex
+	if (g_PendingRequestCount.load(std::memory_order_acquire) > 0)
 	{
 		uv_async_send(&g_AsyncPerformRequests);
+	}
+
+	if (g_CompletedRequestCount.load(std::memory_order_acquire) == 0)
+	{
+		return;
 	}
 
 	// Drain up to MAX_PROCESS completed requests per game tick, releasing the lock before plugin callbacks
@@ -222,6 +228,7 @@ static void FrameHook([[maybe_unused]] bool simulating)
 				break;
 			}
 			context = g_CompletedRequestQueue.Pop();
+			g_CompletedRequestCount.fetch_sub(1, std::memory_order_relaxed);
 		}
 
 		// Execute plugin callback and free context outside the lock so the libuv thread is never blocked
@@ -326,6 +333,7 @@ void RipExt::SDK_OnUnload()
 		{
 			delete g_RequestQueue.Pop();
 		}
+		g_PendingRequestCount.store(0, std::memory_order_relaxed);
 	}
 
 	// Drain and free any finished requests that were not yet delivered to plugins under a scoped lock
@@ -335,6 +343,7 @@ void RipExt::SDK_OnUnload()
 		{
 			delete g_CompletedRequestQueue.Pop();
 		}
+		g_CompletedRequestCount.store(0, std::memory_order_relaxed);
 	}
 
 	// Unregister all extension Handle types
@@ -347,9 +356,10 @@ void RipExt::SDK_OnUnload()
 
 void RipExt::AddRequestToQueue(IHTTPContext *context)
 {
-	// Use C++17 std::scoped_lock for RAII mutex management
+	// Use C++17 std::scoped_lock for RAII mutex management and publish count atomically
 	std::scoped_lock lock(g_RequestQueue);
 	g_RequestQueue.Push(context);
+	g_PendingRequestCount.fetch_add(1, std::memory_order_release);
 }
 
 // Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
