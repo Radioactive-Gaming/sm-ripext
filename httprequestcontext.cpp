@@ -153,6 +153,7 @@ HTTPRequestContext::~HTTPRequestContext()
 	curl_slist_free_all(headers);
 	free(body);
 	free(response.body);
+	SecureClearString(password);
 }
 
 bool HTTPRequestContext::InitCurl()

@@ -134,6 +134,7 @@ HTTPFormContext::~HTTPFormContext()
 
 	curl_slist_free_all(headers);
 	free(response.body);
+	SecureClearString(password);
 }
 
 bool HTTPFormContext::InitCurl()

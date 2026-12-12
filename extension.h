@@ -42,6 +42,20 @@ extern CURLSH *g_CurlShare;
 
 using HTTPHeaderMap = StringHashMap<std::string>;
 
+// Zero-wipe sensitive credential strings using volatile writes so the compiler cannot optimize the wipe away
+inline void SecureClearString(std::string &str)
+{
+	if (!str.empty())
+	{
+		volatile char *ptr = &str[0];
+		for (size_t i = 0; i < str.size(); ++i)
+		{
+			ptr[i] = '\0';
+		}
+		str.clear();
+	}
+}
+
 class IHTTPContext
 {
 public:

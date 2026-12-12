@@ -56,7 +56,7 @@ private:
 	curl_off_t maxRecvSpeed;
 	bool useBasicAuth;
 	const std::string username;
-	const std::string password;
+	std::string password;
 };
 
 #endif // SM_RIPEXT_HTTPFORMCONTEXT_H_

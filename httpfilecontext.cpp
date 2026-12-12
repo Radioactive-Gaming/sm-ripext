@@ -95,6 +95,8 @@ HTTPFileContext::~HTTPFileContext()
 	}
 
 	curl_slist_free_all(headers);
+
+	SecureClearString(password);
 }
 
 
@@ -115,8 +117,6 @@ bool HTTPFileContext::InitCurl()
 		smutils->LogError(myself, "Could not initialize cURL session.");
 		return false;
 	}
-	
-	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path.c_str());
 
 	file = fopen(realpath, isUpload ? "rb" : "wb");
 	if (file == nullptr)

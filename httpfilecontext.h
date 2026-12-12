@@ -58,7 +58,7 @@ private:
 	curl_off_t maxRecvSpeed;
 	bool useBasicAuth;
 	const std::string username;
-	const std::string password;
+	std::string password;
 };
 
 off_t FileSize(FILE *fd);

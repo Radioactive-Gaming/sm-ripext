@@ -29,6 +29,11 @@ HTTPRequest::HTTPRequest(std::string_view url) : url(url)
 {
 }
 
+HTTPRequest::~HTTPRequest()
+{
+	SecureClearString(password);
+}
+
 void HTTPRequest::Perform(const char *method, json_t *data, IChangeableForward *forward, cell_t value)
 {
 	HTTPRequestContext *context = new HTTPRequestContext(method, BuildURL(), data, BuildHeaders(), forward, value,
