@@ -22,7 +22,8 @@
 #include "httpfilecontext.h"
 #include <sys/stat.h>
 
-static size_t IgnoreResponseBody(void *body, size_t size, size_t nmemb, void *userdata)
+// Suppress unused body and userdata parameters when discarding upload response payloads
+static size_t IgnoreResponseBody(void * /*body*/, size_t size, size_t nmemb, void * /*userdata*/)
 {
 	return size * nmemb;
 }

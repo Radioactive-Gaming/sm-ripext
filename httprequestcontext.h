@@ -34,8 +34,9 @@ public:
 	~HTTPRequestContext();
 
 public: // IHTTPContext
-	bool InitCurl();
-	void OnCompleted();
+	// Explicitly mark overrides so signature mismatches are caught at compile time
+	bool InitCurl() override;
+	void OnCompleted() override;
 
 public:
 	char *body = NULL;

@@ -45,8 +45,10 @@ public:
 	virtual void OnCompleted() = 0;
 	virtual ~IHTTPContext() {}
 
-	CURL *curl;
+	// Initialize to NULL so destructors can safely clean up contexts deleted prior to InitCurl()
+	CURL *curl = NULL;
 };
+
 
 struct CurlContext {
 	CurlContext(curl_socket_t socket) : socket(socket)

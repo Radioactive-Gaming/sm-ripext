@@ -81,7 +81,8 @@ static void CheckCompletedRequests()
 	}
 }
 
-static void PerformRequests(uv_timer_t *handle)
+// Suppress unused parameter warnings on libuv, libcurl, and SourceMod callbacks
+static void PerformRequests(uv_timer_t * /*handle*/)
 {
 	int running;
 	curl_multi_socket_action(g_Curl, CURL_SOCKET_TIMEOUT, 0, &running);
@@ -89,7 +90,7 @@ static void PerformRequests(uv_timer_t *handle)
 	CheckCompletedRequests();
 }
 
-static void CurlSocketActivity(uv_poll_t *handle, int status, int events)
+static void CurlSocketActivity(uv_poll_t *handle, int /*status*/, int events)
 {
 	CurlContext *context = (CurlContext *)handle->data;
 	int flags = 0;
@@ -109,7 +110,7 @@ static void CurlSocketActivity(uv_poll_t *handle, int status, int events)
 	CheckCompletedRequests();
 }
 
-static int CurlSocketCallback(CURL *curl, curl_socket_t socket, int action, void *userdata, void *socketdata)
+static int CurlSocketCallback(CURL * /*curl*/, curl_socket_t socket, int action, void * /*userdata*/, void *socketdata)
 {
 	CurlContext *context;
 	int events = 0;
@@ -147,7 +148,7 @@ static int CurlSocketCallback(CURL *curl, curl_socket_t socket, int action, void
 	return 0;
 }
 
-static int CurlTimeoutCallback(CURLM *multi, long timeout_ms, void *userdata)
+static int CurlTimeoutCallback(CURLM * /*multi*/, long timeout_ms, void * /*userdata*/)
 {
 	if (timeout_ms == -1)
 	{
@@ -159,12 +160,12 @@ static int CurlTimeoutCallback(CURLM *multi, long timeout_ms, void *userdata)
 	return 0;
 }
 
-static void EventLoop(void *data)
+static void EventLoop(void * /*data*/)
 {
 	uv_run(g_Loop, UV_RUN_DEFAULT);
 }
 
-static void AsyncPerformRequests(uv_async_t *handle)
+static void AsyncPerformRequests(uv_async_t * /*handle*/)
 {
 	g_RequestQueue.Lock();
 	IHTTPContext *context;
@@ -232,7 +233,7 @@ static void FrameHook(bool /*simulating*/)
 }
 
 
-bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool late)
+bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
 {
 	sharesys->AddNatives(myself, http_natives);
 	sharesys->AddNatives(myself, json_natives);
@@ -337,27 +338,29 @@ void RipExt::AddRequestToQueue(IHTTPContext *context)
 	g_RequestQueue.Unlock();
 }
 
-void HTTPClientHandler::OnHandleDestroy(HandleType_t type, void *object)
+// Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
+void HTTPClientHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	delete (HTTPClient *)object;
 }
 
-void HTTPRequestHandler::OnHandleDestroy(HandleType_t type, void *object)
+void HTTPRequestHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	delete (HTTPRequest *)object;
 }
 
-void HTTPResponseHandler::OnHandleDestroy(HandleType_t type, void *object)
+void HTTPResponseHandler::OnHandleDestroy(HandleType_t /*type*/, void * /*object*/)
 {
 	/* Response objects are automatically cleaned up */
 }
 
-void JSONHandler::OnHandleDestroy(HandleType_t type, void *object)
+void JSONHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	json_decref((json_t *)object);
 }
 
-void JSONObjectKeysHandler::OnHandleDestroy(HandleType_t type, void *object)
+void JSONObjectKeysHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	delete (struct JSONObjectKeys *)object;
 }
+
