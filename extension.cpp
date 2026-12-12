@@ -261,6 +261,8 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, [[maybe_unused]] bool lat
 	}
 	curl_multi_setopt(g_Curl, CURLMOPT_SOCKETFUNCTION, &CurlSocketCallback);
 	curl_multi_setopt(g_Curl, CURLMOPT_TIMERFUNCTION, &CurlTimeoutCallback);
+	// Bound the libcurl multi connection cache to prevent excessive idle sockets under burst traffic
+	curl_multi_setopt(g_Curl, CURLMOPT_MAXCONNECTS, 32L);
 
 	/* Initialize libuv */
 	g_Loop = uv_default_loop();
