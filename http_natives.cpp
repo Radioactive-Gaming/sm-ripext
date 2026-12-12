@@ -179,7 +179,7 @@ static cell_t PostRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -214,7 +214,7 @@ static cell_t PutRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -249,7 +249,7 @@ static cell_t PatchRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -308,7 +308,7 @@ static cell_t DownloadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -339,7 +339,7 @@ static cell_t UploadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
