@@ -145,7 +145,14 @@ bool HTTPFormContext::InitCurl()
 		return false;
 	}
 
+	if (g_CurlShare != nullptr)
+	{
+		curl_easy_setopt(curl, CURLOPT_SHARE, g_CurlShare);
+	}
+
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+	// Use a 64 KiB receive buffer to reduce write-callback frequency on larger responses
+	curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
 	curl_easy_setopt(curl, CURLOPT_CAINFO, g_RipExt.caBundlePath);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connectTimeout);
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error);
@@ -156,6 +163,10 @@ bool HTTPFormContext::InitCurl()
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, maxRedirects);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_PIPEWAIT, 1L);
+	// Enable TCP keep-alive probes so NAT/firewall-dropped pooled connections are detected promptly
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
 	curl_easy_setopt(curl, CURLOPT_POST, 1L);
 	curl_easy_setopt(curl, CURLOPT_POSTFIELDS, formData.c_str());
 	curl_easy_setopt(curl, CURLOPT_PRIVATE, this);

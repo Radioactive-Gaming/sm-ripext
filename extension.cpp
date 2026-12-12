@@ -40,7 +40,8 @@ LockedQueue<IHTTPContext *> g_CompletedRequestQueue;
 std::atomic<size_t> g_PendingRequestCount{0};
 std::atomic<size_t> g_CompletedRequestCount{0};
 
-CURLM *g_Curl;
+CURLM *g_Curl = nullptr;
+CURLSH *g_CurlShare = nullptr;
 uv_loop_t *g_Loop;
 uv_thread_t g_Thread;
 uv_timer_t g_Timeout;
@@ -261,8 +262,17 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, [[maybe_unused]] bool lat
 	}
 	curl_multi_setopt(g_Curl, CURLMOPT_SOCKETFUNCTION, &CurlSocketCallback);
 	curl_multi_setopt(g_Curl, CURLMOPT_TIMERFUNCTION, &CurlTimeoutCallback);
-	// Bound the libcurl multi connection cache to prevent excessive idle sockets under burst traffic
+	// Bound the libcurl multi connection cache and per-host concurrency to prevent socket exhaustion
 	curl_multi_setopt(g_Curl, CURLMOPT_MAXCONNECTS, 32L);
+	curl_multi_setopt(g_Curl, CURLMOPT_MAX_HOST_CONNECTIONS, 8L);
+
+	// Share DNS cache and TLS session tickets across all easy handles on the worker thread
+	g_CurlShare = curl_share_init();
+	if (g_CurlShare != nullptr)
+	{
+		curl_share_setopt(g_CurlShare, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+		curl_share_setopt(g_CurlShare, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+	}
 
 	/* Initialize libuv */
 	g_Loop = uv_default_loop();
@@ -324,6 +334,12 @@ void RipExt::SDK_OnUnload()
 	if (g_Curl != nullptr)
 	{
 		curl_multi_cleanup(g_Curl);
+		if (g_CurlShare != nullptr)
+		{
+			curl_share_cleanup(g_CurlShare);
+			g_CurlShare = nullptr;
+		}
+
 		g_Curl = nullptr;
 	}
 	curl_global_cleanup();

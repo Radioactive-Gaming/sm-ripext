@@ -185,7 +185,14 @@ bool HTTPRequestContext::InitCurl()
 		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
 	}
 
+	if (g_CurlShare != nullptr)
+	{
+		curl_easy_setopt(curl, CURLOPT_SHARE, g_CurlShare);
+	}
+
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+	// Use a 64 KiB receive buffer to reduce write-callback frequency on larger responses
+	curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
 	curl_easy_setopt(curl, CURLOPT_CAINFO, g_RipExt.caBundlePath);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connectTimeout);
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error);

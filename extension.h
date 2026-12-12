@@ -38,6 +38,7 @@ constexpr char SM_RIPEXT_USER_AGENT[] = "sm-ripext/" SMEXT_CONF_VERSION;
 constexpr size_t MAX_RESPONSE_BODY_SIZE = 16 * 1024 * 1024;
 
 extern uv_loop_t *g_Loop;
+extern CURLSH *g_CurlShare;
 
 using HTTPHeaderMap = StringHashMap<std::string>;
 
