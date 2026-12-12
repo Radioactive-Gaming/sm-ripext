@@ -579,7 +579,8 @@ static cell_t GetArrayInt64Value(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Could not retrieve value at index %d", index);
 	}
 
-	char result[20];
+	// Allocate 24 bytes (INT64_MIN is 20 digits + sign + null terminator = 21 bytes minimum)
+	char result[24];
 	snprintf(result, sizeof(result), "%" JSON_INTEGER_FORMAT, json_integer_value(value));
 	pContext->StringToLocalUTF8(params[3], params[4], result, nullptr);
 
@@ -941,7 +942,8 @@ static cell_t ToString(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	size_t flags = static_cast<size_t>(params[2]);
+	// params[2] is buffer, params[3] is maxlength, and params[4] is flags
+	size_t flags = static_cast<size_t>(params[4]);
 
 	char *result = json_dumps(object, flags);
 	if (result == nullptr)
@@ -969,11 +971,11 @@ static cell_t ToFile(IPluginContext *pContext, const cell_t *params)
 	char realpath[PLATFORM_MAX_PATH];
 	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path);
 
-	size_t flags = static_cast<size_t>(params[2]);
+	// params[2] is path and params[3] is flags
+	size_t flags = static_cast<size_t>(params[3]);
 
 	return (json_dump_file(object, realpath, flags) == 0);
 }
-
 
 const sp_nativeinfo_t json_natives[] =
 {
