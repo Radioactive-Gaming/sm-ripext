@@ -270,7 +270,12 @@ void RipExt::SDK_OnUnload()
 	uv_thread_join(&g_Thread);
 	uv_loop_close(g_Loop);
 
-	curl_multi_cleanup(&g_Curl);
+	// Pass g_Curl (CURLM *) directly rather than &g_Curl (CURLM **), which caused UB/crash on unload
+	if (g_Curl != NULL)
+	{
+		curl_multi_cleanup(g_Curl);
+		g_Curl = NULL;
+	}
 	curl_global_cleanup();
 
 	handlesys->RemoveType(htHTTPClient, myself->GetIdentity());
