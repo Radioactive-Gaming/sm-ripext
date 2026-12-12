@@ -54,12 +54,19 @@ public:
 struct CurlContext {
 	CurlContext(curl_socket_t socket) : socket(socket)
 	{
-		uv_poll_init_socket(g_Loop, &poll_handle, socket);
+		// Track whether uv_poll_init_socket succeeded so Destroy() never closes an uninitialized handle
+		initialized = (uv_poll_init_socket(g_Loop, &poll_handle, socket) == 0);
 		poll_handle.data = this;
 	}
 
 	void Destroy()
 	{
+		if (!initialized)
+		{
+			delete this;
+			return;
+		}
+
 		uv_poll_stop(&poll_handle);
 		uv_close(reinterpret_cast<uv_handle_t *>(&poll_handle), OnClosed);
 	}
@@ -71,6 +78,7 @@ struct CurlContext {
 
 	curl_socket_t socket;
 	uv_poll_t poll_handle;
+	bool initialized = false;
 };
 
 struct HTTPResponse {
@@ -84,7 +92,13 @@ struct HTTPResponse {
 };
 
 struct JSONObjectKeys {
-	JSONObjectKeys(json_t *object) : object(object), iter(json_object_iter(object)) {}
+	// Retain a reference to object so closing the parent JSONObject handle mid-iteration cannot cause a use-after-free
+	JSONObjectKeys(json_t *object) : object(json_incref(object)), iter(json_object_iter(object)) {}
+
+	~JSONObjectKeys()
+	{
+		json_decref(object);
+	}
 
 	const char *GetKey()
 	{

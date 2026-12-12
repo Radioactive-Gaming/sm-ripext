@@ -231,7 +231,7 @@ static void FrameHook([[maybe_unused]] bool simulating)
 	}
 }
 
-bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
+bool RipExt::SDK_OnLoad(char *error, size_t maxlength, [[maybe_unused]] bool late)
 {
 	sharesys->AddNatives(myself, http_natives);
 	sharesys->AddNatives(myself, json_natives);
@@ -246,11 +246,25 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
 	}
 
 	g_Curl = curl_multi_init();
+	if (g_Curl == nullptr)
+	{
+		curl_global_cleanup();
+		smutils->Format(error, maxlength, "Could not initialize cURL multi handle.");
+		return false;
+	}
 	curl_multi_setopt(g_Curl, CURLMOPT_SOCKETFUNCTION, &CurlSocketCallback);
 	curl_multi_setopt(g_Curl, CURLMOPT_TIMERFUNCTION, &CurlTimeoutCallback);
 
 	/* Initialize libuv */
 	g_Loop = uv_default_loop();
+	if (g_Loop == nullptr)
+	{
+		curl_multi_cleanup(g_Curl);
+		g_Curl = nullptr;
+		curl_global_cleanup();
+		smutils->Format(error, maxlength, "Could not initialize libuv event loop.");
+		return false;
+	}
 	uv_timer_init(g_Loop, &g_Timeout);
 	uv_async_init(g_Loop, &g_AsyncPerformRequests, &AsyncPerformRequests);
 	uv_async_init(g_Loop, &g_AsyncStopLoop, &AsyncStopLoop);
