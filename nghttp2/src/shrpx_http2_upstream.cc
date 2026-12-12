@@ -27,7 +27,6 @@
 #include <netinet/tcp.h>
 #include <assert.h>
 #include <cerrno>
-#include <sstream>
 
 #include "shrpx_client_handler.h"
 #include "shrpx_https_upstream.h"
@@ -40,7 +39,7 @@
 #include "shrpx_log.h"
 #ifdef HAVE_MRUBY
 #  include "shrpx_mruby.h"
-#endif // HAVE_MRUBY
+#endif // defined(HAVE_MRUBY)
 #include "http2.h"
 #include "util.h"
 #include "base64.h"
@@ -52,20 +51,16 @@ using namespace nghttp2;
 namespace shrpx {
 
 namespace {
-constexpr size_t MAX_BUFFER_SIZE = 32_k;
-} // namespace
-
-namespace {
 int on_stream_close_callback(nghttp2_session *session, int32_t stream_id,
                              uint32_t error_code, void *user_data) {
   auto upstream = static_cast<Http2Upstream *>(user_data);
-  if (LOG_ENABLED(INFO)) {
-    ULOG(INFO, upstream) << "Stream stream_id=" << stream_id
-                         << " is being closed";
+  if (log_enabled(INFO)) {
+    Log{INFO, upstream} << "Stream stream_id=" << stream_id
+                        << " is being closed";
   }
 
   auto downstream = static_cast<Downstream *>(
-      nghttp2_session_get_stream_user_data(session, stream_id));
+    nghttp2_session_get_stream_user_data(session, stream_id));
 
   if (!downstream) {
     return 0;
@@ -73,12 +68,17 @@ int on_stream_close_callback(nghttp2_session *session, int32_t stream_id,
 
   auto &req = downstream->request();
 
-  upstream->consume(stream_id, req.unconsumed_body_length);
+  if (!upstream->consume(stream_id, req.unconsumed_body_length)) {
+    return NGHTTP2_ERR_CALLBACK_FAILURE;
+  }
 
   req.unconsumed_body_length = 0;
 
   if (downstream->get_request_state() == DownstreamState::CONNECT_FAIL) {
-    upstream->remove_downstream(downstream);
+    if (!upstream->remove_downstream(downstream)) {
+      return NGHTTP2_ERR_CALLBACK_FAILURE;
+    }
+
     // downstream was deleted
 
     return 0;
@@ -86,16 +86,19 @@ int on_stream_close_callback(nghttp2_session *session, int32_t stream_id,
 
   if (downstream->can_detach_downstream_connection()) {
     // Keep-alive
-    downstream->detach_downstream_connection();
+    if (!downstream->detach_downstream_connection()) {
+      return NGHTTP2_ERR_CALLBACK_FAILURE;
+    }
   }
 
   downstream->set_request_state(DownstreamState::STREAM_CLOSED);
 
   // At this point, downstream read may be paused.
 
-  // If shrpx_downstream::push_request_headers() failed, the
-  // error is handled here.
-  upstream->remove_downstream(downstream);
+  if (!upstream->remove_downstream(downstream)) {
+    return NGHTTP2_ERR_CALLBACK_FAILURE;
+  }
+
   // downstream was deleted
 
   // How to test this case? Request sufficient large download
@@ -106,7 +109,8 @@ int on_stream_close_callback(nghttp2_session *session, int32_t stream_id,
 }
 } // namespace
 
-int Http2Upstream::upgrade_upstream(HttpsUpstream *http) {
+std::expected<void, Error>
+Http2Upstream::upgrade_upstream(HttpsUpstream *http) {
   int rv;
 
   auto &balloc = http->get_downstream()->get_block_allocator();
@@ -114,18 +118,17 @@ int Http2Upstream::upgrade_upstream(HttpsUpstream *http) {
   auto http2_settings = http->get_downstream()->get_http2_settings();
   http2_settings = util::to_base64(balloc, http2_settings);
 
-  auto settings_payload = base64::decode(balloc, std::begin(http2_settings),
-                                         std::end(http2_settings));
+  auto settings_payload = base64::decode(balloc, http2_settings);
 
   rv = nghttp2_session_upgrade2(
-      session_, settings_payload.byte(), settings_payload.size(),
-      http->get_downstream()->request().method == HTTP_HEAD, nullptr);
+    session_, settings_payload.data(), settings_payload.size(),
+    http->get_downstream()->request().method == HTTP_HEAD, nullptr);
   if (rv != 0) {
-    if (LOG_ENABLED(INFO)) {
-      ULOG(INFO, this) << "nghttp2_session_upgrade() returned error: "
-                       << nghttp2_strerror(rv);
+    if (log_enabled(INFO)) {
+      Log{INFO, this} << "nghttp2_session_upgrade() returned error: "
+                      << nghttp2_strerror(rv);
     }
-    return -1;
+    return std::unexpected{Error::HTTP2};
   }
   pre_upstream_.reset(http);
   auto downstream = http->pop_downstream();
@@ -143,11 +146,11 @@ int Http2Upstream::upgrade_upstream(HttpsUpstream *http) {
   // TODO This might not be necessary
   handler_->stop_read_timer();
 
-  if (LOG_ENABLED(INFO)) {
-    ULOG(INFO, this) << "Connection upgraded to HTTP/2";
+  if (log_enabled(INFO)) {
+    Log{INFO, this} << "Connection upgraded to HTTP/2";
   }
 
-  return 0;
+  return {};
 }
 
 void Http2Upstream::start_settings_timer() {
@@ -175,7 +178,7 @@ int on_header_callback2(nghttp2_session *session, const nghttp2_frame *frame,
   }
   auto upstream = static_cast<Http2Upstream *>(user_data);
   auto downstream = static_cast<Downstream *>(
-      nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
+    nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
   if (!downstream) {
     return 0;
   }
@@ -185,16 +188,16 @@ int on_header_callback2(nghttp2_session *session, const nghttp2_frame *frame,
   auto &httpconf = config->http;
 
   if (req.fs.buffer_size() + namebuf.len + valuebuf.len >
-          httpconf.request_header_field_buffer ||
+        httpconf.request_header_field_buffer ||
       req.fs.num_fields() >= httpconf.max_request_header_fields) {
     if (downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
       return 0;
     }
 
-    if (LOG_ENABLED(INFO)) {
-      ULOG(INFO, upstream) << "Too large or many header field size="
-                           << req.fs.buffer_size() + namebuf.len + valuebuf.len
-                           << ", num=" << req.fs.num_fields() + 1;
+    if (log_enabled(INFO)) {
+      Log{INFO, upstream} << "Too large or many header field size="
+                          << req.fs.buffer_size() + namebuf.len + valuebuf.len
+                          << ", num=" << req.fs.num_fields() + 1;
     }
 
     // just ignore header fields if this is trailer part.
@@ -202,14 +205,16 @@ int on_header_callback2(nghttp2_session *session, const nghttp2_frame *frame,
       return 0;
     }
 
-    if (upstream->error_reply(downstream, 431) != 0) {
+    if (!upstream->error_reply(downstream, 431)) {
       return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }
 
     return 0;
   }
 
-  auto token = http2::lookup_token(namebuf.base, namebuf.len);
+  auto nameref = as_string_view(namebuf.base, namebuf.len);
+  auto valueref = as_string_view(valuebuf.base, valuebuf.len);
+  auto token = http2::lookup_token(nameref);
   auto no_index = flags & NGHTTP2_NV_FLAG_NO_INDEX;
 
   downstream->add_rcbuf(name);
@@ -217,44 +222,12 @@ int on_header_callback2(nghttp2_session *session, const nghttp2_frame *frame,
 
   if (frame->headers.cat == NGHTTP2_HCAT_HEADERS) {
     // just store header fields for trailer part
-    req.fs.add_trailer_token(StringRef{namebuf.base, namebuf.len},
-                             StringRef{valuebuf.base, valuebuf.len}, no_index,
-                             token);
+    req.fs.add_trailer_token(nameref, valueref, no_index, token);
     return 0;
   }
 
-  req.fs.add_header_token(StringRef{namebuf.base, namebuf.len},
-                          StringRef{valuebuf.base, valuebuf.len}, no_index,
-                          token);
+  req.fs.add_header_token(nameref, valueref, no_index, token);
   return 0;
-}
-} // namespace
-
-namespace {
-int on_invalid_header_callback2(nghttp2_session *session,
-                                const nghttp2_frame *frame, nghttp2_rcbuf *name,
-                                nghttp2_rcbuf *value, uint8_t flags,
-                                void *user_data) {
-  auto upstream = static_cast<Http2Upstream *>(user_data);
-  auto downstream = static_cast<Downstream *>(
-      nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
-  if (!downstream) {
-    return 0;
-  }
-
-  if (LOG_ENABLED(INFO)) {
-    auto namebuf = nghttp2_rcbuf_get_buf(name);
-    auto valuebuf = nghttp2_rcbuf_get_buf(value);
-
-    ULOG(INFO, upstream) << "Invalid header field for stream_id="
-                         << frame->hd.stream_id << ": name=["
-                         << StringRef{namebuf.base, namebuf.len} << "], value=["
-                         << StringRef{valuebuf.base, valuebuf.len} << "]";
-  }
-
-  upstream->rst_stream(downstream, NGHTTP2_PROTOCOL_ERROR);
-
-  return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
 }
 } // namespace
 
@@ -266,9 +239,9 @@ int on_begin_headers_callback(nghttp2_session *session,
   if (frame->headers.cat != NGHTTP2_HCAT_REQUEST) {
     return 0;
   }
-  if (LOG_ENABLED(INFO)) {
-    ULOG(INFO, upstream) << "Received upstream request HEADERS stream_id="
-                         << frame->hd.stream_id;
+  if (log_enabled(INFO)) {
+    Log{INFO, upstream} << "Received upstream request HEADERS stream_id="
+                        << frame->hd.stream_id;
   }
 
   upstream->on_start_request(frame);
@@ -285,7 +258,10 @@ void Http2Upstream::on_start_request(const nghttp2_frame *frame) {
 
   downstream->reset_upstream_rtimer();
 
-  handler_->repeat_read_timer();
+  auto config = get_config();
+  auto &httpconf = config->http;
+
+  handler_->reset_upstream_read_timeout(httpconf.timeout.header);
 
   auto &req = downstream->request();
 
@@ -298,38 +274,45 @@ void Http2Upstream::on_start_request(const nghttp2_frame *frame) {
 
   ++num_requests_;
 
-  auto config = get_config();
-  auto &httpconf = config->http;
   if (httpconf.max_requests <= num_requests_) {
     start_graceful_shutdown();
   }
 }
 
-int Http2Upstream::on_request_headers(Downstream *downstream,
-                                      const nghttp2_frame *frame) {
+std::expected<void, Error>
+Http2Upstream::on_request_headers(Downstream *downstream,
+                                  const nghttp2_frame *frame) {
   auto lgconf = log_config();
   lgconf->update_tstamp(std::chrono::system_clock::now());
   auto &req = downstream->request();
   req.tstamp = lgconf->tstamp;
 
   if (downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
-    return 0;
+    return {};
   }
 
   auto &nva = req.fs.headers();
 
-  if (LOG_ENABLED(INFO)) {
-    std::stringstream ss;
+  if (log_enabled(INFO)) {
+    std::string ss;
     for (auto &nv : nva) {
-      if (nv.name == "authorization") {
-        ss << TTY_HTTP_HD << nv.name << TTY_RST << ": <redacted>\n";
+      if (nv.name == "authorization"sv) {
+        ss += tty_http_hd();
+        ss += nv.name;
+        ss += tty_rst();
+        ss += ": <redacted>\n";
         continue;
       }
-      ss << TTY_HTTP_HD << nv.name << TTY_RST << ": " << nv.value << "\n";
+      ss += tty_http_hd();
+      ss += nv.name;
+      ss += tty_rst();
+      ss += ": ";
+      ss += nv.value;
+      ss += '\n';
     }
-    ULOG(INFO, this) << "HTTP request headers. stream_id="
-                     << downstream->get_stream_id() << "\n"
-                     << ss.str();
+    Log{INFO, this} << "HTTP request headers. stream_id="
+                    << downstream->get_stream_id() << "\n"
+                    << ss;
   }
 
   auto config = get_config();
@@ -342,7 +325,8 @@ int Http2Upstream::on_request_headers(Downstream *downstream,
   auto content_length = req.fs.header(http2::HD_CONTENT_LENGTH);
   if (content_length) {
     // libnghttp2 guarantees this can be parsed
-    req.fs.content_length = util::parse_uint(content_length->value);
+    req.fs.content_length =
+      static_cast<int64_t>(*util::parse_uint(content_length->value));
   }
 
   // presence of mandatory header fields are guaranteed by libnghttp2.
@@ -353,10 +337,15 @@ int Http2Upstream::on_request_headers(Downstream *downstream,
 
   auto method_token = http2::lookup_method_token(method->value);
   if (method_token == -1) {
-    if (error_reply(downstream, 501) != 0) {
-      return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    return error_reply(downstream, 501);
+  }
+
+  if (method_token == HTTP_CONNECT && content_length) {
+    if (log_enabled(INFO)) {
+      Log{INFO, this} << "content-length are not allowed in CONNECT request";
     }
-    return 0;
+
+    return error_reply(downstream, 400);
   }
 
   auto faddr = handler_->get_upstream_addr();
@@ -364,8 +353,7 @@ int Http2Upstream::on_request_headers(Downstream *downstream,
   // For HTTP/2 proxy, we require :authority.
   if (method_token != HTTP_CONNECT && config->http2_proxy &&
       faddr->alt_mode == UpstreamAltMode::NONE && !authority) {
-    rst_stream(downstream, NGHTTP2_PROTOCOL_ERROR);
-    return 0;
+    return rst_stream(downstream, NGHTTP2_PROTOCOL_ERROR);
   }
 
   req.method = method_token;
@@ -384,8 +372,7 @@ int Http2Upstream::on_request_headers(Downstream *downstream,
   }
 
   if (path) {
-    if (method_token == HTTP_OPTIONS &&
-        path->value == StringRef::from_lit("*")) {
+    if (method_token == HTTP_OPTIONS && path->value == "*"sv) {
       // Server-wide OPTIONS request.  Path is empty.
     } else if (config->http2_proxy &&
                faddr->alt_mode == UpstreamAltMode::NONE) {
@@ -398,11 +385,8 @@ int Http2Upstream::on_request_headers(Downstream *downstream,
 
   auto connect_proto = req.fs.header(http2::HD__PROTOCOL);
   if (connect_proto) {
-    if (connect_proto->value != "websocket") {
-      if (error_reply(downstream, 400) != 0) {
-        return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
-      }
-      return 0;
+    if (connect_proto->value != "websocket"sv) {
+      return error_reply(downstream, 400);
     }
     req.connect_proto = ConnectProto::WEBSOCKET;
   }
@@ -419,19 +403,19 @@ int Http2Upstream::on_request_headers(Downstream *downstream,
 
   downstream->set_request_state(DownstreamState::HEADER_COMPLETE);
 
+  if (config->http.require_http_scheme &&
+      !http::check_http_scheme(req.scheme, handler_->get_ssl() != nullptr)) {
+    return error_reply(downstream, 400);
+  }
+
 #ifdef HAVE_MRUBY
-  auto upstream = downstream->get_upstream();
-  auto handler = upstream->get_client_handler();
-  auto worker = handler->get_worker();
+  auto worker = handler_->get_worker();
   auto mruby_ctx = worker->get_mruby_context();
 
-  if (mruby_ctx->run_on_request_proc(downstream) != 0) {
-    if (error_reply(downstream, 500) != 0) {
-      return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
-    }
-    return 0;
+  if (!mruby_ctx->run_on_request_proc(downstream)) {
+    return error_reply(downstream, 500);
   }
-#endif // HAVE_MRUBY
+#endif // defined(HAVE_MRUBY)
 
   if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
     downstream->disable_upstream_rtimer();
@@ -440,51 +424,52 @@ int Http2Upstream::on_request_headers(Downstream *downstream,
   }
 
   if (downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
-    return 0;
+    return {};
   }
 
-  start_downstream(downstream);
-
-  return 0;
+  return start_downstream(downstream);
 }
 
-void Http2Upstream::start_downstream(Downstream *downstream) {
+std::expected<void, Error>
+Http2Upstream::start_downstream(Downstream *downstream) {
   if (downstream_queue_.can_activate(downstream->request().authority)) {
-    initiate_downstream(downstream);
-    return;
+    return initiate_downstream(downstream);
   }
 
   downstream_queue_.mark_blocked(downstream);
+
+  return {};
 }
 
-void Http2Upstream::initiate_downstream(Downstream *downstream) {
-  int rv;
-
+std::expected<void, Error>
+Http2Upstream::initiate_downstream(Downstream *downstream) {
+#ifdef HAVE_MRUBY
   DownstreamConnection *dconn_ptr;
+#endif // defined(HAVE_MRUBY)
 
   for (;;) {
-    auto dconn = handler_->get_downstream_connection(rv, downstream);
-    if (!dconn) {
-      if (rv == SHRPX_ERR_TLS_REQUIRED) {
-        rv = redirect_to_https(downstream);
-      } else {
-        rv = error_reply(downstream, 502);
-      }
-      if (rv != 0) {
-        rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+    auto maybe_dconn = handler_->get_downstream_connection(downstream);
+    if (!maybe_dconn) {
+      if (!(maybe_dconn.error() == Error::TLS_REQUIRED
+              ? redirect_to_https(downstream)
+              : error_reply(downstream, 502))) {
+        if (auto rv = rst_stream(downstream, NGHTTP2_INTERNAL_ERROR); !rv) {
+          return rv;
+        }
       }
 
       downstream->set_request_state(DownstreamState::CONNECT_FAIL);
       downstream_queue_.mark_failure(downstream);
 
-      return;
+      return {};
     }
+
+    auto dconn = std::move(*maybe_dconn);
 
 #ifdef HAVE_MRUBY
     dconn_ptr = dconn.get();
-#endif // HAVE_MRUBY
-    rv = downstream->attach_downstream_connection(std::move(dconn));
-    if (rv == 0) {
+#endif // defined(HAVE_MRUBY)
+    if (downstream->attach_downstream_connection(std::move(dconn))) {
       break;
     }
   }
@@ -493,45 +478,46 @@ void Http2Upstream::initiate_downstream(Downstream *downstream) {
   const auto &group = dconn_ptr->get_downstream_addr_group();
   if (group) {
     const auto &mruby_ctx = group->shared_addr->mruby_ctx;
-    if (mruby_ctx->run_on_request_proc(downstream) != 0) {
-      if (error_reply(downstream, 500) != 0) {
-        rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+    if (!mruby_ctx->run_on_request_proc(downstream)) {
+      if (!error_reply(downstream, 500)) {
+        if (auto rv = rst_stream(downstream, NGHTTP2_INTERNAL_ERROR); !rv) {
+          return rv;
+        }
       }
 
       downstream_queue_.mark_failure(downstream);
 
-      return;
+      return {};
     }
 
     if (downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
-      return;
+      return {};
     }
   }
-#endif // HAVE_MRUBY
+#endif // defined(HAVE_MRUBY)
 
-  rv = downstream->push_request_headers();
-  if (rv != 0) {
-
-    if (error_reply(downstream, 502) != 0) {
-      rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+  if (!downstream->push_request_headers()) {
+    if (!error_reply(downstream, 502)) {
+      if (auto rv = rst_stream(downstream, NGHTTP2_INTERNAL_ERROR); !rv) {
+        return rv;
+      }
     }
 
     downstream_queue_.mark_failure(downstream);
 
-    return;
+    return {};
   }
 
   downstream_queue_.mark_active(downstream);
 
   auto &req = downstream->request();
-  if (!req.http2_expect_body) {
-    rv = downstream->end_upload_data();
-    if (rv != 0) {
-      rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+  if (!req.http2_expect_body && !downstream->end_upload_data()) {
+    if (auto rv = rst_stream(downstream, NGHTTP2_INTERNAL_ERROR); !rv) {
+      return rv;
     }
   }
 
-  return;
+  return {};
 }
 
 namespace {
@@ -546,7 +532,7 @@ int on_frame_recv_callback(nghttp2_session *session, const nghttp2_frame *frame,
   switch (frame->hd.type) {
   case NGHTTP2_DATA: {
     auto downstream = static_cast<Downstream *>(
-        nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
+      nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
     if (!downstream) {
       return 0;
     }
@@ -554,10 +540,10 @@ int on_frame_recv_callback(nghttp2_session *session, const nghttp2_frame *frame,
     if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
       downstream->disable_upstream_rtimer();
 
-      if (downstream->end_upload_data() != 0) {
-        if (downstream->get_response_state() != DownstreamState::MSG_COMPLETE) {
-          upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
-        }
+      if (!downstream->end_upload_data() &&
+          downstream->get_response_state() != DownstreamState::MSG_COMPLETE &&
+          !upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
       }
 
       downstream->set_request_state(DownstreamState::MSG_COMPLETE);
@@ -567,7 +553,7 @@ int on_frame_recv_callback(nghttp2_session *session, const nghttp2_frame *frame,
   }
   case NGHTTP2_HEADERS: {
     auto downstream = static_cast<Downstream *>(
-        nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
+      nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
     if (!downstream) {
       return 0;
     }
@@ -577,16 +563,20 @@ int on_frame_recv_callback(nghttp2_session *session, const nghttp2_frame *frame,
 
       handler->stop_read_timer();
 
-      return upstream->on_request_headers(downstream, frame);
+      if (!upstream->on_request_headers(downstream, frame)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
+      }
+
+      return 0;
     }
 
     if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
       downstream->disable_upstream_rtimer();
 
-      if (downstream->end_upload_data() != 0) {
-        if (downstream->get_response_state() != DownstreamState::MSG_COMPLETE) {
-          upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
-        }
+      if (!downstream->end_upload_data() &&
+          downstream->get_response_state() != DownstreamState::MSG_COMPLETE &&
+          !upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
       }
 
       downstream->set_request_state(DownstreamState::MSG_COMPLETE);
@@ -601,14 +591,14 @@ int on_frame_recv_callback(nghttp2_session *session, const nghttp2_frame *frame,
     upstream->stop_settings_timer();
     return 0;
   case NGHTTP2_GOAWAY:
-    if (LOG_ENABLED(INFO)) {
+    if (log_enabled(INFO)) {
       auto debug_data = util::ascii_dump(frame->goaway.opaque_data,
                                          frame->goaway.opaque_data_len);
 
-      ULOG(INFO, upstream) << "GOAWAY received: last-stream-id="
-                           << frame->goaway.last_stream_id
-                           << ", error_code=" << frame->goaway.error_code
-                           << ", debug_data=" << debug_data;
+      Log{INFO, upstream} << "GOAWAY received: last-stream-id="
+                          << frame->goaway.last_stream_id
+                          << ", error_code=" << frame->goaway.error_code
+                          << ", debug_data=" << debug_data;
     }
     return 0;
   default:
@@ -623,10 +613,10 @@ int on_data_chunk_recv_callback(nghttp2_session *session, uint8_t flags,
                                 size_t len, void *user_data) {
   auto upstream = static_cast<Http2Upstream *>(user_data);
   auto downstream = static_cast<Downstream *>(
-      nghttp2_session_get_stream_user_data(session, stream_id));
+    nghttp2_session_get_stream_user_data(session, stream_id));
 
   if (!downstream) {
-    if (upstream->consume(stream_id, len) != 0) {
+    if (!upstream->consume(stream_id, len)) {
       return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
 
@@ -635,12 +625,13 @@ int on_data_chunk_recv_callback(nghttp2_session *session, uint8_t flags,
 
   downstream->reset_upstream_rtimer();
 
-  if (downstream->push_upload_data_chunk(data, len) != 0) {
-    if (downstream->get_response_state() != DownstreamState::MSG_COMPLETE) {
-      upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+  if (!downstream->push_upload_data_chunk({data, len})) {
+    if (downstream->get_response_state() != DownstreamState::MSG_COMPLETE &&
+        !upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR)) {
+      return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
 
-    if (upstream->consume(stream_id, len) != 0) {
+    if (!upstream->consume(stream_id, len)) {
       return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
 
@@ -658,7 +649,6 @@ int on_frame_send_callback(nghttp2_session *session, const nghttp2_frame *frame,
     verbose_on_frame_send_callback(session, frame, user_data);
   }
   auto upstream = static_cast<Http2Upstream *>(user_data);
-  auto handler = upstream->get_client_handler();
 
   switch (frame->hd.type) {
   case NGHTTP2_DATA:
@@ -669,7 +659,7 @@ int on_frame_send_callback(nghttp2_session *session, const nghttp2_frame *frame,
     // RST_STREAM if request is still incomplete.
     auto stream_id = frame->hd.stream_id;
     auto downstream = static_cast<Downstream *>(
-        nghttp2_session_get_stream_user_data(session, stream_id));
+      nghttp2_session_get_stream_user_data(session, stream_id));
 
     if (!downstream) {
       return 0;
@@ -678,15 +668,17 @@ int on_frame_send_callback(nghttp2_session *session, const nghttp2_frame *frame,
     // For tunneling, issue RST_STREAM to finish the stream.
     if (downstream->get_upgraded() ||
         nghttp2_session_get_stream_remote_close(session, stream_id) == 0) {
-      if (LOG_ENABLED(INFO)) {
-        ULOG(INFO, upstream)
-            << "Send RST_STREAM to "
-            << (downstream->get_upgraded() ? "tunneled " : "")
-            << "stream stream_id=" << downstream->get_stream_id()
-            << " to finish off incomplete request";
+      if (log_enabled(INFO)) {
+        Log{INFO, upstream}
+          << "Send RST_STREAM to "
+          << (downstream->get_upgraded() ? "tunneled " : "")
+          << "stream stream_id=" << downstream->get_stream_id()
+          << " to finish off incomplete request";
       }
 
-      upstream->rst_stream(downstream, NGHTTP2_NO_ERROR);
+      if (!upstream->rst_stream(downstream, NGHTTP2_NO_ERROR)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
+      }
     }
 
     return 0;
@@ -696,99 +688,15 @@ int on_frame_send_callback(nghttp2_session *session, const nghttp2_frame *frame,
       upstream->start_settings_timer();
     }
     return 0;
-  case NGHTTP2_PUSH_PROMISE: {
-    auto promised_stream_id = frame->push_promise.promised_stream_id;
-
-    if (nghttp2_session_get_stream_user_data(session, promised_stream_id)) {
-      // In case of push from backend, downstream object was already
-      // created.
-      return 0;
-    }
-
-    auto promised_downstream = std::make_unique<Downstream>(
-        upstream, handler->get_mcpool(), promised_stream_id);
-    auto &req = promised_downstream->request();
-
-    // As long as we use nghttp2_session_mem_send(), setting stream
-    // user data here should not fail.  This is because this callback
-    // is called just after frame was serialized.  So no worries about
-    // hanging Downstream.
-    nghttp2_session_set_stream_user_data(session, promised_stream_id,
-                                         promised_downstream.get());
-
-    promised_downstream->set_assoc_stream_id(frame->hd.stream_id);
-    promised_downstream->disable_upstream_rtimer();
-
-    req.http_major = 2;
-    req.http_minor = 0;
-
-    req.fs.content_length = 0;
-    req.http2_expect_body = false;
-
-    auto &promised_balloc = promised_downstream->get_block_allocator();
-
-    for (size_t i = 0; i < frame->push_promise.nvlen; ++i) {
-      auto &nv = frame->push_promise.nva[i];
-
-      auto name =
-          make_string_ref(promised_balloc, StringRef{nv.name, nv.namelen});
-      auto value =
-          make_string_ref(promised_balloc, StringRef{nv.value, nv.valuelen});
-
-      auto token = http2::lookup_token(nv.name, nv.namelen);
-      switch (token) {
-      case http2::HD__METHOD:
-        req.method = http2::lookup_method_token(value);
-        break;
-      case http2::HD__SCHEME:
-        req.scheme = value;
-        break;
-      case http2::HD__AUTHORITY:
-        req.authority = value;
-        break;
-      case http2::HD__PATH:
-        req.path = http2::rewrite_clean_path(promised_balloc, value);
-        break;
-      }
-      req.fs.add_header_token(name, value, nv.flags & NGHTTP2_NV_FLAG_NO_INDEX,
-                              token);
-    }
-
-    promised_downstream->inspect_http2_request();
-
-    promised_downstream->set_request_state(DownstreamState::MSG_COMPLETE);
-
-    // a bit weird but start_downstream() expects that given
-    // downstream is in pending queue.
-    auto ptr = promised_downstream.get();
-    upstream->add_pending_downstream(std::move(promised_downstream));
-
-#ifdef HAVE_MRUBY
-    auto worker = handler->get_worker();
-    auto mruby_ctx = worker->get_mruby_context();
-
-    if (mruby_ctx->run_on_request_proc(ptr) != 0) {
-      if (upstream->error_reply(ptr, 500) != 0) {
-        upstream->rst_stream(ptr, NGHTTP2_INTERNAL_ERROR);
-        return 0;
-      }
-      return 0;
-    }
-#endif // HAVE_MRUBY
-
-    upstream->start_downstream(ptr);
-
-    return 0;
-  }
   case NGHTTP2_GOAWAY:
-    if (LOG_ENABLED(INFO)) {
+    if (log_enabled(INFO)) {
       auto debug_data = util::ascii_dump(frame->goaway.opaque_data,
                                          frame->goaway.opaque_data_len);
 
-      ULOG(INFO, upstream) << "Sending GOAWAY: last-stream-id="
-                           << frame->goaway.last_stream_id
-                           << ", error_code=" << frame->goaway.error_code
-                           << ", debug_data=" << debug_data;
+      Log{INFO, upstream} << "Sending GOAWAY: last-stream-id="
+                          << frame->goaway.last_stream_id
+                          << ", error_code=" << frame->goaway.error_code
+                          << ", debug_data=" << debug_data;
     }
     return 0;
   default:
@@ -802,29 +710,28 @@ int on_frame_not_send_callback(nghttp2_session *session,
                                const nghttp2_frame *frame, int lib_error_code,
                                void *user_data) {
   auto upstream = static_cast<Http2Upstream *>(user_data);
-  if (LOG_ENABLED(INFO)) {
-    ULOG(INFO, upstream) << "Failed to send control frame type="
-                         << static_cast<uint32_t>(frame->hd.type)
-                         << ", lib_error_code=" << lib_error_code << ":"
-                         << nghttp2_strerror(lib_error_code);
+  if (log_enabled(INFO)) {
+    Log{INFO, upstream} << "Failed to send control frame type="
+                        << static_cast<uint32_t>(frame->hd.type)
+                        << ", lib_error_code=" << lib_error_code << ":"
+                        << nghttp2_strerror(lib_error_code);
   }
   if (frame->hd.type == NGHTTP2_HEADERS &&
       lib_error_code != NGHTTP2_ERR_STREAM_CLOSED &&
       lib_error_code != NGHTTP2_ERR_STREAM_CLOSING) {
     // To avoid stream hanging around, issue RST_STREAM.
     auto downstream = static_cast<Downstream *>(
-        nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
-    if (downstream) {
-      upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+      nghttp2_session_get_stream_user_data(session, frame->hd.stream_id));
+    if (downstream &&
+        !upstream->rst_stream(downstream, NGHTTP2_INTERNAL_ERROR)) {
+      return NGHTTP2_ERR_CALLBACK_FAILURE;
     }
   }
   return 0;
 }
 } // namespace
 
-namespace {
 constexpr auto PADDING = std::array<uint8_t, 256>{};
-} // namespace
 
 namespace {
 int send_data_callback(nghttp2_session *session, nghttp2_frame *frame,
@@ -832,6 +739,7 @@ int send_data_callback(nghttp2_session *session, nghttp2_frame *frame,
                        nghttp2_data_source *source, void *user_data) {
   auto downstream = static_cast<Downstream *>(source->ptr);
   auto upstream = static_cast<Http2Upstream *>(downstream->get_upstream());
+  auto handler = upstream->get_client_handler();
   auto body = downstream->get_response_buf();
 
   auto wb = upstream->get_response_buf();
@@ -841,7 +749,7 @@ int send_data_callback(nghttp2_session *session, nghttp2_frame *frame,
   wb->append(framehd, 9);
   if (frame->data.padlen > 0) {
     padlen = frame->data.padlen - 1;
-    wb->append(static_cast<uint8_t>(padlen));
+    wb->append(static_cast<char>(padlen));
   }
 
   body->remove(*wb, length);
@@ -850,11 +758,13 @@ int send_data_callback(nghttp2_session *session, nghttp2_frame *frame,
 
   if (body->rleft() == 0) {
     downstream->disable_upstream_wtimer();
+    downstream->unregister_upstream_write_rate_timer();
   } else {
     downstream->reset_upstream_wtimer();
+    handler->extend_write_rate_timer(length);
   }
 
-  if (length > 0 && downstream->resume_read(SHRPX_NO_BUFFER, length) != 0) {
+  if (length > 0 && !downstream->resume_read(SHRPX_NO_BUFFER, length)) {
     return NGHTTP2_ERR_CALLBACK_FAILURE;
   }
 
@@ -886,8 +796,8 @@ namespace {
 void settings_timeout_cb(struct ev_loop *loop, ev_timer *w, int revents) {
   auto upstream = static_cast<Http2Upstream *>(w->data);
   auto handler = upstream->get_client_handler();
-  ULOG(INFO, upstream) << "SETTINGS timeout";
-  if (upstream->terminate_session(NGHTTP2_SETTINGS_TIMEOUT) != 0) {
+  Log{INFO, upstream} << "SETTINGS timeout";
+  if (!upstream->terminate_session(NGHTTP2_SETTINGS_TIMEOUT)) {
     delete handler;
     return;
   }
@@ -937,8 +847,8 @@ void Http2Upstream::start_graceful_shutdown() {
 
   rv = nghttp2_submit_shutdown_notice(session_);
   if (rv != 0) {
-    ULOG(FATAL, this) << "nghttp2_submit_shutdown_notice() failed: "
-                      << nghttp2_strerror(rv);
+    Log{FATAL, this} << "nghttp2_submit_shutdown_notice() failed: "
+                     << nghttp2_strerror(rv);
     return;
   }
 
@@ -958,28 +868,25 @@ nghttp2_session_callbacks *create_http2_upstream_callbacks() {
   }
 
   nghttp2_session_callbacks_set_on_stream_close_callback(
-      callbacks, on_stream_close_callback);
+    callbacks, on_stream_close_callback);
 
   nghttp2_session_callbacks_set_on_frame_recv_callback(callbacks,
                                                        on_frame_recv_callback);
 
   nghttp2_session_callbacks_set_on_data_chunk_recv_callback(
-      callbacks, on_data_chunk_recv_callback);
+    callbacks, on_data_chunk_recv_callback);
 
   nghttp2_session_callbacks_set_on_frame_send_callback(callbacks,
                                                        on_frame_send_callback);
 
   nghttp2_session_callbacks_set_on_frame_not_send_callback(
-      callbacks, on_frame_not_send_callback);
+    callbacks, on_frame_not_send_callback);
 
   nghttp2_session_callbacks_set_on_header_callback2(callbacks,
                                                     on_header_callback2);
 
-  nghttp2_session_callbacks_set_on_invalid_header_callback2(
-      callbacks, on_invalid_header_callback2);
-
   nghttp2_session_callbacks_set_on_begin_headers_callback(
-      callbacks, on_begin_headers_callback);
+    callbacks, on_begin_headers_callback);
 
   nghttp2_session_callbacks_set_send_data_callback(callbacks,
                                                    send_data_callback);
@@ -987,14 +894,16 @@ nghttp2_session_callbacks *create_http2_upstream_callbacks() {
   auto config = get_config();
 
   if (config->padding) {
-    nghttp2_session_callbacks_set_select_padding_callback(
-        callbacks, http::select_padding_callback);
+    nghttp2_session_callbacks_set_select_padding_callback2(
+      callbacks, http::select_padding_callback);
   }
 
   if (config->http2.upstream.debug.frame_debug) {
     nghttp2_session_callbacks_set_error_callback2(callbacks,
                                                   verbose_error_callback);
   }
+
+  nghttp2_session_callbacks_set_rand_callback(callbacks, util::secure_random);
 
   return callbacks;
 }
@@ -1012,13 +921,10 @@ size_t downstream_queue_size(Worker *worker) {
 } // namespace
 
 Http2Upstream::Http2Upstream(ClientHandler *handler)
-    : wb_(handler->get_worker()->get_mcpool()),
-      downstream_queue_(downstream_queue_size(handler->get_worker()),
-                        !get_config()->http2_proxy),
-      handler_(handler),
-      session_(nullptr),
-      max_buffer_size_(MAX_BUFFER_SIZE),
-      num_requests_(0) {
+  : wb_(handler->get_worker()->get_mcpool()),
+    downstream_queue_(downstream_queue_size(handler->get_worker()),
+                      !get_config()->http2_proxy),
+    handler_(handler) {
   int rv;
 
   auto config = get_config();
@@ -1027,28 +933,30 @@ Http2Upstream::Http2Upstream(ClientHandler *handler)
   auto faddr = handler_->get_upstream_addr();
 
   rv =
-      nghttp2_session_server_new2(&session_, http2conf.upstream.callbacks, this,
-                                  faddr->alt_mode != UpstreamAltMode::NONE
-                                      ? http2conf.upstream.alt_mode_option
-                                      : http2conf.upstream.option);
+    nghttp2_session_server_new2(&session_, http2conf.upstream.callbacks, this,
+                                faddr->alt_mode != UpstreamAltMode::NONE
+                                  ? http2conf.upstream.alt_mode_option
+                                  : http2conf.upstream.option);
 
   assert(rv == 0);
 
-  flow_control_ = true;
-
   // TODO Maybe call from outside?
-  std::array<nghttp2_settings_entry, 4> entry;
-  size_t nentry = 2;
+  std::array<nghttp2_settings_entry, 5> entry;
+  size_t nentry = 3;
 
   entry[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
-  entry[0].value = http2conf.upstream.max_concurrent_streams;
+  entry[0].value =
+    static_cast<uint32_t>(http2conf.upstream.max_concurrent_streams);
 
   entry[1].settings_id = NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE;
   if (faddr->alt_mode != UpstreamAltMode::NONE) {
     entry[1].value = (1u << 31) - 1;
   } else {
-    entry[1].value = http2conf.upstream.window_size;
+    entry[1].value = as_unsigned(http2conf.upstream.window_size);
   }
+
+  entry[2].settings_id = NGHTTP2_SETTINGS_NO_RFC7540_PRIORITIES;
+  entry[2].value = 1;
 
   if (!config->http2_proxy) {
     entry[nentry].settings_id = NGHTTP2_SETTINGS_ENABLE_CONNECT_PROTOCOL;
@@ -1059,32 +967,32 @@ Http2Upstream::Http2Upstream(ClientHandler *handler)
   if (http2conf.upstream.decoder_dynamic_table_size !=
       NGHTTP2_DEFAULT_HEADER_TABLE_SIZE) {
     entry[nentry].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
-    entry[nentry].value = http2conf.upstream.decoder_dynamic_table_size;
+    entry[nentry].value =
+      static_cast<uint32_t>(http2conf.upstream.decoder_dynamic_table_size);
     ++nentry;
   }
 
-  rv = nghttp2_submit_settings(session_, NGHTTP2_FLAG_NONE, entry.data(),
-                               nentry);
+  rv =
+    nghttp2_submit_settings(session_, NGHTTP2_FLAG_NONE, entry.data(), nentry);
   if (rv != 0) {
-    ULOG(ERROR, this) << "nghttp2_submit_settings() returned error: "
-                      << nghttp2_strerror(rv);
+    Log{ERROR, this} << "nghttp2_submit_settings() returned error: "
+                     << nghttp2_strerror(rv);
   }
 
-  auto window_size =
-      faddr->alt_mode != UpstreamAltMode::NONE
-          ? std::numeric_limits<int32_t>::max()
-          : http2conf.upstream.optimize_window_size
-                ? std::min(http2conf.upstream.connection_window_size,
-                           NGHTTP2_INITIAL_CONNECTION_WINDOW_SIZE)
-                : http2conf.upstream.connection_window_size;
+  auto window_size = faddr->alt_mode != UpstreamAltMode::NONE
+                       ? std::numeric_limits<int32_t>::max()
+                     : http2conf.upstream.optimize_window_size
+                       ? std::min(http2conf.upstream.connection_window_size,
+                                  NGHTTP2_INITIAL_CONNECTION_WINDOW_SIZE)
+                       : http2conf.upstream.connection_window_size;
 
   rv = nghttp2_session_set_local_window_size(session_, NGHTTP2_FLAG_NONE, 0,
                                              window_size);
 
   if (rv != 0) {
-    ULOG(ERROR, this)
-        << "nghttp2_session_set_local_window_size() returned error: "
-        << nghttp2_strerror(rv);
+    Log{ERROR, this}
+      << "nghttp2_session_set_local_window_size() returned error: "
+      << nghttp2_strerror(rv);
   }
 
   // We wait for SETTINGS ACK at least 10 seconds.
@@ -1112,9 +1020,9 @@ Http2Upstream::Http2Upstream(ClientHandler *handler)
                     static_cast<socklen_t>(sizeof(pollout_thres)));
 
     if (rv != 0) {
-      if (LOG_ENABLED(INFO)) {
+      if (log_enabled(INFO)) {
         auto error = errno;
-        LOG(INFO) << "setsockopt(TCP_NOTSENT_LOWAT, " << pollout_thres
+        Log{INFO} << "setsockopt(TCP_NOTSENT_LOWAT, " << pollout_thres
                   << ") failed: errno=" << error;
       }
     }
@@ -1122,7 +1030,7 @@ Http2Upstream::Http2Upstream(ClientHandler *handler)
 #endif // defined(TCP_INFO) && defined(TCP_NOTSENT_LOWAT)
 
   handler_->reset_upstream_read_timeout(
-      config->conn.upstream.timeout.http2_read);
+    config->conn.upstream.timeout.http2_idle);
 
   handler_->signal_write();
 }
@@ -1134,22 +1042,21 @@ Http2Upstream::~Http2Upstream() {
   ev_timer_stop(handler_->get_loop(), &settings_timer_);
 }
 
-int Http2Upstream::on_read() {
-  ssize_t rv = 0;
+std::expected<void, Error> Http2Upstream::on_read() {
   auto rb = handler_->get_rb();
   auto rlimit = handler_->get_rlimit();
 
   if (rb->rleft()) {
-    rv = nghttp2_session_mem_recv(session_, rb->pos(), rb->rleft());
+    auto rv = nghttp2_session_mem_recv2(session_, rb->pos(), rb->rleft());
     if (rv < 0) {
       if (rv != NGHTTP2_ERR_BAD_CLIENT_MAGIC) {
-        ULOG(ERROR, this) << "nghttp2_session_mem_recv() returned error: "
-                          << nghttp2_strerror(rv);
+        Log{ERROR, this} << "nghttp2_session_mem_recv2() returned error: "
+                         << nghttp2_strerror(static_cast<int>(rv));
       }
-      return -1;
+      return std::unexpected{Error::HTTP2};
     }
 
-    // nghttp2_session_mem_recv should consume all input bytes on
+    // nghttp2_session_mem_recv2 should consume all input bytes on
     // success.
     assert(static_cast<size_t>(rv) == rb->rleft());
     rb->reset();
@@ -1158,18 +1065,18 @@ int Http2Upstream::on_read() {
 
   if (nghttp2_session_want_read(session_) == 0 &&
       nghttp2_session_want_write(session_) == 0 && wb_.rleft() == 0) {
-    if (LOG_ENABLED(INFO)) {
-      ULOG(INFO, this) << "No more read/write for this HTTP2 session";
+    if (log_enabled(INFO)) {
+      Log{INFO, this} << "No more read/write for this HTTP2 session";
     }
-    return -1;
+    return std::unexpected{Error::DONE};
   }
 
   handler_->signal_write();
-  return 0;
+  return {};
 }
 
 // After this function call, downstream may be deleted.
-int Http2Upstream::on_write() {
+std::expected<void, Error> Http2Upstream::on_write() {
   int rv;
   auto config = get_config();
   auto &http2conf = config->http2;
@@ -1178,11 +1085,13 @@ int Http2Upstream::on_write() {
        http2conf.upstream.optimize_window_size) &&
       handler_->get_ssl()) {
     auto conn = handler_->get_connection();
-    TCPHint hint;
-    rv = conn->get_tcp_hint(&hint);
-    if (rv == 0) {
+    auto maybe_hint = conn->get_tcp_hint();
+    if (maybe_hint) {
+      const auto &hint = *maybe_hint;
+
       if (http2conf.upstream.optimize_write_buffer_size) {
-        max_buffer_size_ = std::min(MAX_BUFFER_SIZE, hint.write_buffer_size);
+        max_buffer_size_ =
+          std::min(SHRPX_HTTP2_MAX_BUFFER_SIZE, hint.write_buffer_size);
       }
 
       if (http2conf.upstream.optimize_window_size) {
@@ -1192,12 +1101,12 @@ int Http2Upstream::on_write() {
                                       static_cast<int32_t>(hint.rwin * 2));
 
           rv = nghttp2_session_set_local_window_size(
-              session_, NGHTTP2_FLAG_NONE, 0, window_size);
+            session_, NGHTTP2_FLAG_NONE, 0, window_size);
           if (rv != 0) {
-            if (LOG_ENABLED(INFO)) {
-              ULOG(INFO, this)
-                  << "nghttp2_session_set_local_window_size() with window_size="
-                  << window_size << " failed: " << nghttp2_strerror(rv);
+            if (log_enabled(INFO)) {
+              Log{INFO, this}
+                << "nghttp2_session_set_local_window_size() with window_size="
+                << window_size << " failed: " << nghttp2_strerror(rv);
             }
           }
         }
@@ -1207,37 +1116,38 @@ int Http2Upstream::on_write() {
 
   for (;;) {
     if (wb_.rleft() >= max_buffer_size_) {
-      return 0;
+      return {};
     }
 
     const uint8_t *data;
-    auto datalen = nghttp2_session_mem_send(session_, &data);
+    auto datalen = nghttp2_session_mem_send2(session_, &data);
 
     if (datalen < 0) {
-      ULOG(ERROR, this) << "nghttp2_session_mem_send() returned error: "
-                        << nghttp2_strerror(datalen);
-      return -1;
+      Log{ERROR, this} << "nghttp2_session_mem_send2() returned error: "
+                       << nghttp2_strerror(static_cast<int>(datalen));
+      return std::unexpected{Error::HTTP2};
     }
     if (datalen == 0) {
       break;
     }
-    wb_.append(data, datalen);
+    wb_.append(data, as_unsigned(datalen));
   }
 
   if (nghttp2_session_want_read(session_) == 0 &&
       nghttp2_session_want_write(session_) == 0 && wb_.rleft() == 0) {
-    if (LOG_ENABLED(INFO)) {
-      ULOG(INFO, this) << "No more read/write for this HTTP2 session";
+    if (log_enabled(INFO)) {
+      Log{INFO, this} << "No more read/write for this HTTP2 session";
     }
-    return -1;
+    return std::unexpected{Error::DONE};
   }
 
-  return 0;
+  return {};
 }
 
 ClientHandler *Http2Upstream::get_client_handler() const { return handler_; }
 
-int Http2Upstream::downstream_read(DownstreamConnection *dconn) {
+std::expected<void, Error>
+Http2Upstream::downstream_read(DownstreamConnection *dconn) {
   auto downstream = dconn->get_downstream();
 
   if (downstream->get_response_state() == DownstreamState::MSG_RESET) {
@@ -1245,37 +1155,40 @@ int Http2Upstream::downstream_read(DownstreamConnection *dconn) {
     // RST_STREAM to the upstream and delete downstream connection
     // here. Deleting downstream will be taken place at
     // on_stream_close_callback.
-    rst_stream(downstream,
-               infer_upstream_rst_stream_error_code(
-                   downstream->get_response_rst_stream_error_code()));
+    if (auto rv = rst_stream(
+          downstream, infer_upstream_rst_stream_error_code(
+                        downstream->get_response_rst_stream_error_code()));
+        !rv) {
+      return rv;
+    }
     downstream->pop_downstream_connection();
     // dconn was deleted
     dconn = nullptr;
   } else if (downstream->get_response_state() ==
              DownstreamState::MSG_BAD_HEADER) {
-    if (error_reply(downstream, 502) != 0) {
-      return -1;
+    if (auto rv = error_reply(downstream, 502); !rv) {
+      return rv;
     }
     downstream->pop_downstream_connection();
     // dconn was deleted
     dconn = nullptr;
   } else {
     auto rv = downstream->on_read();
-    if (rv == SHRPX_ERR_EOF) {
-      if (downstream->get_request_header_sent()) {
-        return downstream_eof(dconn);
+    if (!rv) {
+      if (rv.error() == Error::RECV_EOF) {
+        if (downstream->get_request_header_sent()) {
+          return downstream_eof(dconn);
+        }
+        return std::unexpected{Error::DCONN_RETRY};
       }
-      return SHRPX_ERR_RETRY;
-    }
-    if (rv == SHRPX_ERR_DCONN_CANCELED) {
-      downstream->pop_downstream_connection();
-      handler_->signal_write();
-      return 0;
-    }
-    if (rv != 0) {
-      if (rv != SHRPX_ERR_NETWORK) {
-        if (LOG_ENABLED(INFO)) {
-          DCLOG(INFO, dconn) << "HTTP parser failure";
+      if (rv.error() == Error::DCONN_CANCELED) {
+        downstream->pop_downstream_connection();
+        handler_->signal_write();
+        return {};
+      }
+      if (rv.error() != Error::NETWORK) {
+        if (log_enabled(INFO)) {
+          Log{INFO, dconn} << "HTTP parser failure";
         }
       }
       return downstream_error(dconn, Downstream::EVENT_ERROR);
@@ -1283,7 +1196,9 @@ int Http2Upstream::downstream_read(DownstreamConnection *dconn) {
 
     if (downstream->can_detach_downstream_connection()) {
       // Keep-alive
-      downstream->detach_downstream_connection();
+      if (auto rv = downstream->detach_downstream_connection(); !rv) {
+        return rv;
+      }
     }
   }
 
@@ -1291,26 +1206,29 @@ int Http2Upstream::downstream_read(DownstreamConnection *dconn) {
 
   // At this point, downstream may be deleted.
 
-  return 0;
+  return {};
 }
 
-int Http2Upstream::downstream_write(DownstreamConnection *dconn) {
-  int rv;
-  rv = dconn->on_write();
-  if (rv == SHRPX_ERR_NETWORK) {
-    return downstream_error(dconn, Downstream::EVENT_ERROR);
-  }
-  if (rv != 0) {
+std::expected<void, Error>
+Http2Upstream::downstream_write(DownstreamConnection *dconn) {
+  auto rv = dconn->on_write();
+  if (!rv) {
+    if (rv.error() == Error::NETWORK) {
+      return downstream_error(dconn, Downstream::EVENT_ERROR);
+    }
+
     return rv;
   }
-  return 0;
+
+  return {};
 }
 
-int Http2Upstream::downstream_eof(DownstreamConnection *dconn) {
+std::expected<void, Error>
+Http2Upstream::downstream_eof(DownstreamConnection *dconn) {
   auto downstream = dconn->get_downstream();
 
-  if (LOG_ENABLED(INFO)) {
-    DCLOG(INFO, dconn) << "EOF. stream_id=" << downstream->get_stream_id();
+  if (log_enabled(INFO)) {
+    Log{INFO, dconn} << "EOF. stream_id=" << downstream->get_stream_id();
   }
 
   // Delete downstream connection. If we don't delete it here, it will
@@ -1318,11 +1236,11 @@ int Http2Upstream::downstream_eof(DownstreamConnection *dconn) {
   downstream->pop_downstream_connection();
   // dconn was deleted
   dconn = nullptr;
-  // downstream wil be deleted in on_stream_close_callback.
+  // downstream will be deleted in on_stream_close_callback.
   if (downstream->get_response_state() == DownstreamState::HEADER_COMPLETE) {
     // Server may indicate the end of the request by EOF
-    if (LOG_ENABLED(INFO)) {
-      ULOG(INFO, this) << "Downstream body was ended by EOF";
+    if (log_enabled(INFO)) {
+      Log{INFO, this} << "Downstream body was ended by EOF";
     }
     downstream->set_response_state(DownstreamState::MSG_COMPLETE);
 
@@ -1330,31 +1248,34 @@ int Http2Upstream::downstream_eof(DownstreamConnection *dconn) {
     // downstream_data_read_callback to send RST_STREAM after pending
     // response body is sent. This is needed to ensure that RST_STREAM
     // is sent after all pending data are sent.
-    on_downstream_body_complete(downstream);
+    if (auto rv = on_downstream_body_complete(downstream); !rv) {
+      return rv;
+    }
   } else if (downstream->get_response_state() !=
              DownstreamState::MSG_COMPLETE) {
     // If stream was not closed, then we set MSG_COMPLETE and let
     // on_stream_close_callback delete downstream.
-    if (error_reply(downstream, 502) != 0) {
-      return -1;
+    if (auto rv = error_reply(downstream, 502); !rv) {
+      return rv;
     }
   }
   handler_->signal_write();
   // At this point, downstream may be deleted.
-  return 0;
+  return {};
 }
 
-int Http2Upstream::downstream_error(DownstreamConnection *dconn, int events) {
+std::expected<void, Error>
+Http2Upstream::downstream_error(DownstreamConnection *dconn, int events) {
   auto downstream = dconn->get_downstream();
 
-  if (LOG_ENABLED(INFO)) {
+  if (log_enabled(INFO)) {
     if (events & Downstream::EVENT_ERROR) {
-      DCLOG(INFO, dconn) << "Downstream network/general error";
+      Log{INFO, dconn} << "Downstream network/general error";
     } else {
-      DCLOG(INFO, dconn) << "Timeout";
+      Log{INFO, dconn} << "Timeout";
     }
     if (downstream->get_upgraded()) {
-      DCLOG(INFO, dconn) << "Note: this is tunnel connection";
+      Log{INFO, dconn} << "Note: this is tunnel connection";
     }
   }
 
@@ -1369,14 +1290,19 @@ int Http2Upstream::downstream_error(DownstreamConnection *dconn, int events) {
     // stream, we don't have to do anything since response was
     // complete.
     if (downstream->get_upgraded()) {
-      rst_stream(downstream, NGHTTP2_NO_ERROR);
+      if (auto rv = rst_stream(downstream, NGHTTP2_NO_ERROR); !rv) {
+        return rv;
+      }
     }
   } else {
     if (downstream->get_response_state() == DownstreamState::HEADER_COMPLETE) {
       if (downstream->get_upgraded()) {
-        on_downstream_body_complete(downstream);
-      } else {
-        rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+        if (auto rv = on_downstream_body_complete(downstream); !rv) {
+          return rv;
+        }
+      } else if (auto rv = rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+                 !rv) {
+        return rv;
       }
     } else {
       unsigned int status;
@@ -1389,48 +1315,51 @@ int Http2Upstream::downstream_error(DownstreamConnection *dconn, int events) {
       } else {
         status = 502;
       }
-      if (error_reply(downstream, status) != 0) {
-        return -1;
+      if (auto rv = error_reply(downstream, status); !rv) {
+        return rv;
       }
     }
     downstream->set_response_state(DownstreamState::MSG_COMPLETE);
   }
   handler_->signal_write();
   // At this point, downstream may be deleted.
-  return 0;
+  return {};
 }
 
-int Http2Upstream::rst_stream(Downstream *downstream, uint32_t error_code) {
-  if (LOG_ENABLED(INFO)) {
-    ULOG(INFO, this) << "RST_STREAM stream_id=" << downstream->get_stream_id()
-                     << " with error_code=" << error_code;
+std::expected<void, Error> Http2Upstream::rst_stream(Downstream *downstream,
+                                                     uint32_t error_code) {
+  if (log_enabled(INFO)) {
+    Log{INFO, this} << "RST_STREAM stream_id=" << downstream->get_stream_id()
+                    << " with error_code=" << error_code;
   }
   int rv;
-  rv = nghttp2_submit_rst_stream(session_, NGHTTP2_FLAG_NONE,
-                                 downstream->get_stream_id(), error_code);
+  rv = nghttp2_submit_rst_stream(
+    session_, NGHTTP2_FLAG_NONE,
+    static_cast<int32_t>(downstream->get_stream_id()), error_code);
   if (rv < NGHTTP2_ERR_FATAL) {
-    ULOG(FATAL, this) << "nghttp2_submit_rst_stream() failed: "
-                      << nghttp2_strerror(rv);
-    return -1;
+    Log{FATAL, this} << "nghttp2_submit_rst_stream() failed: "
+                     << nghttp2_strerror(rv);
+    return std::unexpected{Error::HTTP2};
   }
-  return 0;
+  return {};
 }
 
-int Http2Upstream::terminate_session(uint32_t error_code) {
+std::expected<void, Error>
+Http2Upstream::terminate_session(uint32_t error_code) {
   int rv;
   rv = nghttp2_session_terminate_session(session_, error_code);
   if (rv != 0) {
-    return -1;
+    return std::unexpected{Error::HTTP2};
   }
-  return 0;
+  return {};
 }
 
 namespace {
-ssize_t downstream_data_read_callback(nghttp2_session *session,
-                                      int32_t stream_id, uint8_t *buf,
-                                      size_t length, uint32_t *data_flags,
-                                      nghttp2_data_source *source,
-                                      void *user_data) {
+nghttp2_ssize downstream_data_read_callback(nghttp2_session *session,
+                                            int32_t stream_id, uint8_t *buf,
+                                            size_t length, uint32_t *data_flags,
+                                            nghttp2_data_source *source,
+                                            void *user_data) {
   int rv;
   auto downstream = static_cast<Downstream *>(source->ptr);
   auto body = downstream->get_response_buf();
@@ -1445,10 +1374,9 @@ ssize_t downstream_data_read_callback(nghttp2_session *session,
 
   auto buffer = upstream->get_response_buf();
 
-  if (max_buffer_size <
-      std::min(nread, static_cast<size_t>(256)) + 9 + buffer->rleft()) {
-    if (LOG_ENABLED(INFO)) {
-      ULOG(INFO, upstream) << "Buffer is almost full.  Skip write DATA";
+  if (max_buffer_size < std::min(nread, 256UZ) + 9 + buffer->rleft()) {
+    if (log_enabled(INFO)) {
+      Log{INFO, upstream} << "Buffer is almost full.  Skip write DATA";
     }
     return NGHTTP2_ERR_PAUSE;
   }
@@ -1461,7 +1389,6 @@ ssize_t downstream_data_read_callback(nghttp2_session *session,
 
   if (body_empty &&
       downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
-
     *data_flags |= NGHTTP2_DATA_FLAG_EOF;
 
     if (!downstream->get_upgraded()) {
@@ -1471,8 +1398,8 @@ ssize_t downstream_data_read_callback(nghttp2_session *session,
         nva.reserve(trailers.size());
         http2::copy_headers_to_nva_nocopy(nva, trailers, http2::HDOP_STRIP_ALL);
         if (!nva.empty()) {
-          rv = nghttp2_submit_trailer(session, stream_id, nva.data(),
-                                      nva.size());
+          rv =
+            nghttp2_submit_trailer(session, stream_id, nva.data(), nva.size());
           if (rv != 0) {
             if (nghttp2_is_fatal(rv)) {
               return NGHTTP2_ERR_CALLBACK_FAILURE;
@@ -1486,24 +1413,34 @@ ssize_t downstream_data_read_callback(nghttp2_session *session,
   }
 
   if (nread == 0 && ((*data_flags) & NGHTTP2_DATA_FLAG_EOF) == 0) {
-    downstream->disable_upstream_wtimer();
+    if (body->rleft() == 0) {
+      downstream->disable_upstream_wtimer();
+    }
+
     return NGHTTP2_ERR_DEFERRED;
   }
 
-  return nread;
+  return as_signed(nread);
 }
 } // namespace
 
-int Http2Upstream::send_reply(Downstream *downstream, const uint8_t *body,
-                              size_t bodylen) {
+std::expected<void, Error>
+Http2Upstream::send_reply(Downstream *downstream,
+                          std::span<const uint8_t> body) {
   int rv;
 
-  nghttp2_data_provider data_prd, *data_prd_ptr = nullptr;
+  nghttp2_data_provider2 data_prd, *data_prd_ptr = nullptr;
 
-  if (bodylen) {
+  const auto &req = downstream->request();
+
+  if (req.method != HTTP_HEAD && !body.empty()) {
     data_prd.source.ptr = downstream;
     data_prd.read_callback = downstream_data_read_callback;
     data_prd_ptr = &data_prd;
+
+    auto buf = downstream->get_response_buf();
+
+    buf->append(body);
   }
 
   const auto &resp = downstream->response();
@@ -1519,7 +1456,7 @@ int Http2Upstream::send_reply(Downstream *downstream, const uint8_t *body,
 
   auto response_status = http2::stringify_status(balloc, resp.http_status);
 
-  nva.push_back(http2::make_nv_ls_nocopy(":status", response_status));
+  nva.push_back(http2::make_field(":status"sv, response_status));
 
   for (auto &kv : headers) {
     if (kv.name.empty() || kv.name[0] == ':') {
@@ -1534,40 +1471,39 @@ int Http2Upstream::send_reply(Downstream *downstream, const uint8_t *body,
     case http2::HD_UPGRADE:
       continue;
     }
-    nva.push_back(http2::make_nv_nocopy(kv.name, kv.value, kv.no_index));
+    nva.push_back(
+      http2::make_field(kv.name, kv.value, http2::no_index(kv.no_index)));
   }
 
   if (!resp.fs.header(http2::HD_SERVER)) {
-    nva.push_back(http2::make_nv_ls_nocopy("server", config->http.server_name));
+    nva.push_back(http2::make_field("server"sv, config->http.server_name));
   }
 
   for (auto &p : httpconf.add_response_headers) {
-    nva.push_back(http2::make_nv_nocopy(p.name, p.value));
+    nva.push_back(http2::make_field(p.name, p.value));
   }
 
-  rv = nghttp2_submit_response(session_, downstream->get_stream_id(),
-                               nva.data(), nva.size(), data_prd_ptr);
+  rv = nghttp2_submit_response2(
+    session_, static_cast<int32_t>(downstream->get_stream_id()), nva.data(),
+    nva.size(), data_prd_ptr);
   if (nghttp2_is_fatal(rv)) {
-    ULOG(FATAL, this) << "nghttp2_submit_response() failed: "
-                      << nghttp2_strerror(rv);
-    return -1;
+    Log{FATAL, this} << "nghttp2_submit_response2() failed: "
+                     << nghttp2_strerror(rv);
+    return std::unexpected{Error::HTTP2};
   }
-
-  auto buf = downstream->get_response_buf();
-
-  buf->append(body, bodylen);
 
   downstream->set_response_state(DownstreamState::MSG_COMPLETE);
 
   if (data_prd_ptr) {
     downstream->reset_upstream_wtimer();
+    downstream->register_upstream_write_rate_timer();
   }
 
-  return 0;
+  return {};
 }
 
-int Http2Upstream::error_reply(Downstream *downstream,
-                               unsigned int status_code) {
+std::expected<void, Error>
+Http2Upstream::error_reply(Downstream *downstream, unsigned int status_code) {
   int rv;
   auto &resp = downstream->response();
 
@@ -1575,13 +1511,22 @@ int Http2Upstream::error_reply(Downstream *downstream,
 
   auto html = http::create_error_html(balloc, status_code);
   resp.http_status = status_code;
-  auto body = downstream->get_response_buf();
-  body->append(html);
-  downstream->set_response_state(DownstreamState::MSG_COMPLETE);
 
-  nghttp2_data_provider data_prd;
-  data_prd.source.ptr = downstream;
-  data_prd.read_callback = downstream_data_read_callback;
+  nghttp2_data_provider2 data_prd, *data_prd_ptr = nullptr;
+
+  const auto &req = downstream->request();
+
+  if (req.method != HTTP_HEAD) {
+    data_prd.source.ptr = downstream;
+    data_prd.read_callback = downstream_data_read_callback;
+    data_prd_ptr = &data_prd;
+
+    auto body = downstream->get_response_buf();
+
+    body->append(html);
+  }
+
+  downstream->set_response_state(DownstreamState::MSG_COMPLETE);
 
   auto lgconf = log_config();
   lgconf->update_tstamp(std::chrono::system_clock::now());
@@ -1590,54 +1535,65 @@ int Http2Upstream::error_reply(Downstream *downstream,
   auto content_length = util::make_string_ref_uint(balloc, html.size());
   auto date = make_string_ref(balloc, lgconf->tstamp->time_http);
 
-  auto nva = std::array<nghttp2_nv, 5>{
-      {http2::make_nv_ls_nocopy(":status", response_status),
-       http2::make_nv_ll("content-type", "text/html; charset=UTF-8"),
-       http2::make_nv_ls_nocopy("server", get_config()->http.server_name),
-       http2::make_nv_ls_nocopy("content-length", content_length),
-       http2::make_nv_ls_nocopy("date", date)}};
+  auto nva = std::to_array(
+    {http2::make_field(":status"sv, response_status),
+     http2::make_field("content-type"sv, "text/html; charset=UTF-8"sv),
+     http2::make_field("server"sv, get_config()->http.server_name),
+     http2::make_field("content-length"sv, content_length),
+     http2::make_field("date"sv, date)});
 
-  rv = nghttp2_submit_response(session_, downstream->get_stream_id(),
-                               nva.data(), nva.size(), &data_prd);
+  rv = nghttp2_submit_response2(
+    session_, static_cast<int32_t>(downstream->get_stream_id()), nva.data(),
+    nva.size(), data_prd_ptr);
   if (rv < NGHTTP2_ERR_FATAL) {
-    ULOG(FATAL, this) << "nghttp2_submit_response() failed: "
-                      << nghttp2_strerror(rv);
-    return -1;
+    Log{FATAL, this} << "nghttp2_submit_response2() failed: "
+                     << nghttp2_strerror(rv);
+    return std::unexpected{Error::HTTP2};
   }
 
   downstream->reset_upstream_wtimer();
+  downstream->register_upstream_write_rate_timer();
 
-  return 0;
+  return {};
 }
 
 void Http2Upstream::add_pending_downstream(
-    std::unique_ptr<Downstream> downstream) {
+  std::unique_ptr<Downstream> downstream) {
   downstream_queue_.add_pending(std::move(downstream));
 }
 
-void Http2Upstream::remove_downstream(Downstream *downstream) {
+std::expected<void, Error>
+Http2Upstream::remove_downstream(Downstream *downstream) {
   if (downstream->accesslog_ready()) {
     handler_->write_accesslog(downstream);
   }
 
-  nghttp2_session_set_stream_user_data(session_, downstream->get_stream_id(),
-                                       nullptr);
+  nghttp2_session_set_stream_user_data(
+    session_, static_cast<int32_t>(downstream->get_stream_id()), nullptr);
 
   auto next_downstream = downstream_queue_.remove_and_get_blocked(downstream);
 
   if (next_downstream) {
-    initiate_downstream(next_downstream);
+    if (auto rv = initiate_downstream(next_downstream); !rv) {
+      return rv;
+    }
   }
 
   if (downstream_queue_.get_downstreams() == nullptr) {
     // There is no downstream at the moment.  Start idle timer now.
-    handler_->repeat_read_timer();
+    auto config = get_config();
+    auto &upstreamconf = config->conn.upstream;
+
+    handler_->reset_upstream_read_timeout(upstreamconf.timeout.http2_idle);
   }
+
+  return {};
 }
 
 // WARNING: Never call directly or indirectly nghttp2_session_send or
 // nghttp2_session_recv. These calls may delete downstream.
-int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
+std::expected<void, Error>
+Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
   int rv;
 
   const auto &req = downstream->request();
@@ -1645,11 +1601,11 @@ int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
 
   auto &balloc = downstream->get_block_allocator();
 
-  if (LOG_ENABLED(INFO)) {
+  if (log_enabled(INFO)) {
     if (downstream->get_non_final_response()) {
-      DLOG(INFO, downstream) << "HTTP non-final response header";
+      Log{INFO, downstream} << "HTTP non-final response header";
     } else {
-      DLOG(INFO, downstream) << "HTTP response header completed";
+      Log{INFO, downstream} << "HTTP response header completed";
     }
   }
 
@@ -1667,98 +1623,74 @@ int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
     if (group) {
       const auto &dmruby_ctx = group->shared_addr->mruby_ctx;
 
-      if (dmruby_ctx->run_on_response_proc(downstream) != 0) {
-        if (error_reply(downstream, 500) != 0) {
-          return -1;
+      if (auto rv = dmruby_ctx->run_on_response_proc(downstream); !rv) {
+        if (auto rv = error_reply(downstream, 500); !rv) {
+          return rv;
         }
-        // Returning -1 will signal deletion of dconn.
-        return -1;
+        // Returning an error will signal deletion of dconn.
+        return rv;
       }
 
       if (downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
-        return -1;
+        return std::unexpected{Error::INTERNAL};
       }
     }
 
     auto worker = handler_->get_worker();
     auto mruby_ctx = worker->get_mruby_context();
 
-    if (mruby_ctx->run_on_response_proc(downstream) != 0) {
-      if (error_reply(downstream, 500) != 0) {
-        return -1;
+    if (auto rv = mruby_ctx->run_on_response_proc(downstream); !rv) {
+      if (auto rv = error_reply(downstream, 500); !rv) {
+        return rv;
       }
-      // Returning -1 will signal deletion of dconn.
-      return -1;
+      // Returning an error will signal deletion of dconn.
+      return rv;
     }
 
     if (downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
-      return -1;
+      return std::unexpected{Error::INTERNAL};
     }
   }
-#endif // HAVE_MRUBY
+#endif // defined(HAVE_MRUBY)
 
   auto &http2conf = config->http2;
 
-  // We need some conditions that must be fulfilled to initiate server
-  // push.
-  //
-  // * Server push is disabled for http2 proxy or client proxy, since
-  //   incoming headers are mixed origins.  We don't know how to
-  //   reliably determine the authority yet.
-  //
-  // * We need non-final response or 200 response code for associated
-  //   resource.  This is too restrictive, we will review this later.
-  //
-  // * We requires GET or POST for associated resource.  Probably we
-  //   don't want to push for HEAD request.  Not sure other methods
-  //   are also eligible for push.
-  if (!http2conf.no_server_push &&
-      nghttp2_session_get_remote_settings(session_,
-                                          NGHTTP2_SETTINGS_ENABLE_PUSH) == 1 &&
-      !config->http2_proxy && (downstream->get_stream_id() % 2) &&
-      resp.fs.header(http2::HD_LINK) &&
-      (downstream->get_non_final_response() || resp.http_status == 200) &&
-      (req.method == HTTP_GET || req.method == HTTP_POST)) {
-
-    if (prepare_push_promise(downstream) != 0) {
-      // Continue to send response even if push was failed.
-    }
-  }
-
   auto nva = std::vector<nghttp2_nv>();
-  // 5 means :status and possible server, via, x-http2-push, and
-  // set-cookie (for affinity cookie) header field.
-  nva.reserve(resp.fs.headers().size() + 5 +
+  // 6 means :status and possible server, via, x-http2-push, alt-svc,
+  // and set-cookie (for affinity cookie) header field.
+  nva.reserve(resp.fs.headers().size() + 6 +
               httpconf.add_response_headers.size());
 
   if (downstream->get_non_final_response()) {
     auto response_status = http2::stringify_status(balloc, resp.http_status);
 
-    nva.push_back(http2::make_nv_ls_nocopy(":status", response_status));
+    nva.push_back(http2::make_field(":status"sv, response_status));
 
     http2::copy_headers_to_nva_nocopy(nva, resp.fs.headers(),
                                       http2::HDOP_STRIP_ALL);
 
-    if (LOG_ENABLED(INFO)) {
+    if (log_enabled(INFO)) {
       log_response_headers(downstream, nva);
     }
 
-    rv = nghttp2_submit_headers(session_, NGHTTP2_FLAG_NONE,
-                                downstream->get_stream_id(), nullptr,
-                                nva.data(), nva.size(), nullptr);
+    rv =
+      nghttp2_submit_headers(session_, NGHTTP2_FLAG_NONE,
+                             static_cast<int32_t>(downstream->get_stream_id()),
+                             nullptr, nva.data(), nva.size(), nullptr);
 
     resp.fs.clear_headers();
 
     if (rv != 0) {
-      ULOG(FATAL, this) << "nghttp2_submit_headers() failed";
-      return -1;
+      Log{FATAL, this} << "nghttp2_submit_headers() failed";
+      return std::unexpected{Error::HTTP2};
     }
 
-    return 0;
+    return {};
   }
 
-  auto striphd_flags = http2::HDOP_STRIP_ALL & ~http2::HDOP_STRIP_VIA;
-  StringRef response_status;
+  auto striphd_flags =
+    static_cast<uint32_t>(http2::HDOP_STRIP_ALL & ~http2::HDOP_STRIP_VIA);
+  std::string_view response_status;
 
   if (req.connect_proto == ConnectProto::WEBSOCKET && resp.http_status == 101) {
     response_status = http2::stringify_status(balloc, 200);
@@ -1767,16 +1699,16 @@ int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
     response_status = http2::stringify_status(balloc, resp.http_status);
   }
 
-  nva.push_back(http2::make_nv_ls_nocopy(":status", response_status));
+  nva.push_back(http2::make_field(":status"sv, response_status));
 
   http2::copy_headers_to_nva_nocopy(nva, resp.fs.headers(), striphd_flags);
 
   if (!config->http2_proxy && !httpconf.no_server_rewrite) {
-    nva.push_back(http2::make_nv_ls_nocopy("server", httpconf.server_name));
+    nva.push_back(http2::make_field("server"sv, httpconf.server_name));
   } else {
     auto server = resp.fs.header(http2::HD_SERVER);
     if (server) {
-      nva.push_back(http2::make_nv_ls_nocopy("server", (*server).value));
+      nva.push_back(http2::make_field("server"sv, (*server).value));
     }
   }
 
@@ -1789,17 +1721,25 @@ int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
       auto &shared_addr = group->shared_addr;
       auto &cookieconf = shared_addr->affinity.cookie;
       auto secure =
-          http::require_cookie_secure_attribute(cookieconf.secure, req.scheme);
+        http::require_cookie_secure_attribute(cookieconf.secure, req.scheme);
       auto cookie_str = http::create_affinity_cookie(
-          balloc, cookieconf.name, affinity_cookie, cookieconf.path, secure);
-      nva.push_back(http2::make_nv_ls_nocopy("set-cookie", cookie_str));
+        balloc, cookieconf.name, affinity_cookie, cookieconf.path, secure);
+      nva.push_back(http2::make_field("set-cookie"sv, cookie_str));
+    }
+  }
+
+  if (!resp.fs.header(http2::HD_ALT_SVC)) {
+    // We won't change or alter alt-svc from backend for now
+    if (!httpconf.http2_altsvc_header_value.empty()) {
+      nva.push_back(
+        http2::make_field("alt-svc"sv, httpconf.http2_altsvc_header_value));
     }
   }
 
   auto via = resp.fs.header(http2::HD_VIA);
   if (httpconf.no_via) {
     if (via) {
-      nva.push_back(http2::make_nv_ls_nocopy("via", (*via).value));
+      nva.push_back(http2::make_field("via"sv, (*via).value));
     }
   } else {
     // we don't create more than 16 bytes in
@@ -1810,28 +1750,29 @@ int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
     }
 
     auto iov = make_byte_ref(balloc, len + 1);
-    auto p = iov.base;
+    auto p = std::ranges::begin(iov);
     if (via) {
-      p = std::copy(std::begin(via->value), std::end(via->value), p);
-      p = util::copy_lit(p, ", ");
+      p = std::ranges::copy(via->value, p).out;
+      p = std::ranges::copy(", "sv, p).out;
     }
     p = http::create_via_header_value(p, resp.http_major, resp.http_minor);
     *p = '\0';
 
-    nva.push_back(http2::make_nv_ls_nocopy("via", StringRef{iov.base, p}));
+    nva.push_back(
+      http2::make_field("via"sv, as_string_view(std::ranges::begin(iov), p)));
   }
 
   for (auto &p : httpconf.add_response_headers) {
-    nva.push_back(http2::make_nv_nocopy(p.name, p.value));
+    nva.push_back(http2::make_field(p.name, p.value));
   }
 
   if (downstream->get_stream_id() % 2 == 0) {
     // This header field is basically for human on client side to
     // figure out that the resource is pushed.
-    nva.push_back(http2::make_nv_ll("x-http2-push", "1"));
+    nva.push_back(http2::make_field("x-http2-push"sv, "1"sv));
   }
 
-  if (LOG_ENABLED(INFO)) {
+  if (log_enabled(INFO)) {
     log_response_headers(downstream, nva);
   }
 
@@ -1840,11 +1781,31 @@ int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
                    nva.size());
   }
 
-  nghttp2_data_provider data_prd;
+  auto priority = resp.fs.header(http2::HD_PRIORITY);
+  if (priority) {
+    nghttp2_extpri extpri;
+
+    if (nghttp2_session_get_extpri_stream_priority(
+          session_, &extpri,
+          static_cast<int32_t>(downstream->get_stream_id())) == 0 &&
+        nghttp2_extpri_parse_priority(
+          &extpri, reinterpret_cast<const uint8_t *>(priority->value.data()),
+          priority->value.size()) == 0) {
+      rv = nghttp2_session_change_extpri_stream_priority(
+        session_, static_cast<int32_t>(downstream->get_stream_id()), &extpri,
+        /* ignore_client_signal = */ 1);
+      if (rv != 0) {
+        Log{ERROR, this} << "nghttp2_session_change_extpri_stream_priority: "
+                         << nghttp2_strerror(rv);
+      }
+    }
+  }
+
+  nghttp2_data_provider2 data_prd;
   data_prd.source.ptr = downstream;
   data_prd.read_callback = downstream_data_read_callback;
 
-  nghttp2_data_provider *data_prdptr;
+  nghttp2_data_provider2 *data_prdptr;
 
   if (downstream->expect_response_body() ||
       downstream->expect_response_trailer()) {
@@ -1853,67 +1814,75 @@ int Http2Upstream::on_downstream_header_complete(Downstream *downstream) {
     data_prdptr = nullptr;
   }
 
-  rv = nghttp2_submit_response(session_, downstream->get_stream_id(),
-                               nva.data(), nva.size(), data_prdptr);
+  rv = nghttp2_submit_response2(
+    session_, static_cast<int32_t>(downstream->get_stream_id()), nva.data(),
+    nva.size(), data_prdptr);
   if (rv != 0) {
-    ULOG(FATAL, this) << "nghttp2_submit_response() failed";
-    return -1;
+    Log{FATAL, this} << "nghttp2_submit_response2() failed";
+    return std::unexpected{Error::HTTP2};
   }
 
-  if (data_prdptr) {
-    downstream->reset_upstream_wtimer();
-  }
-
-  return 0;
+  return {};
 }
 
 // WARNING: Never call directly or indirectly nghttp2_session_send or
 // nghttp2_session_recv. These calls may delete downstream.
-int Http2Upstream::on_downstream_body(Downstream *downstream,
-                                      const uint8_t *data, size_t len,
-                                      bool flush) {
+std::expected<void, Error>
+Http2Upstream::on_downstream_body(Downstream *downstream,
+                                  std::span<const uint8_t> data, bool flush) {
   auto body = downstream->get_response_buf();
-  body->append(data, len);
+  body->append(data);
 
   if (flush) {
-    nghttp2_session_resume_data(session_, downstream->get_stream_id());
+    nghttp2_session_resume_data(
+      session_, static_cast<int32_t>(downstream->get_stream_id()));
 
     downstream->ensure_upstream_wtimer();
+    downstream->register_upstream_write_rate_timer();
   }
 
-  return 0;
+  return {};
 }
 
 // WARNING: Never call directly or indirectly nghttp2_session_send or
 // nghttp2_session_recv. These calls may delete downstream.
-int Http2Upstream::on_downstream_body_complete(Downstream *downstream) {
-  if (LOG_ENABLED(INFO)) {
-    DLOG(INFO, downstream) << "HTTP response completed";
+std::expected<void, Error>
+Http2Upstream::on_downstream_body_complete(Downstream *downstream) {
+  if (log_enabled(INFO)) {
+    Log{INFO, downstream} << "HTTP response completed";
   }
 
   auto &resp = downstream->response();
 
   if (!downstream->validate_response_recv_body_length()) {
-    rst_stream(downstream, NGHTTP2_PROTOCOL_ERROR);
+    if (auto rv = rst_stream(downstream, NGHTTP2_PROTOCOL_ERROR); !rv) {
+      return rv;
+    }
+
     resp.connection_close = true;
-    return 0;
+    return {};
   }
 
-  nghttp2_session_resume_data(session_, downstream->get_stream_id());
+  nghttp2_session_resume_data(
+    session_, static_cast<int32_t>(downstream->get_stream_id()));
   downstream->ensure_upstream_wtimer();
+  downstream->register_upstream_write_rate_timer();
 
-  return 0;
+  return {};
 }
 
 bool Http2Upstream::get_flow_control() const { return flow_control_; }
 
 void Http2Upstream::pause_read(IOCtrlReason reason) {}
 
-int Http2Upstream::resume_read(IOCtrlReason reason, Downstream *downstream,
-                               size_t consumed) {
+std::expected<void, Error> Http2Upstream::resume_read(IOCtrlReason reason,
+                                                      Downstream *downstream,
+                                                      size_t consumed) {
   if (get_flow_control()) {
-    if (consume(downstream->get_stream_id(), consumed) != 0) {
-      return -1;
+    if (auto rv =
+          consume(static_cast<int32_t>(downstream->get_stream_id()), consumed);
+        !rv) {
+      return rv;
     }
 
     auto &req = downstream->request();
@@ -1922,44 +1891,40 @@ int Http2Upstream::resume_read(IOCtrlReason reason, Downstream *downstream,
   }
 
   handler_->signal_write();
-  return 0;
+  return {};
 }
 
-int Http2Upstream::on_downstream_abort_request(Downstream *downstream,
-                                               unsigned int status_code) {
-  int rv;
-
-  rv = error_reply(downstream, status_code);
-
-  if (rv != 0) {
-    return -1;
+std::expected<void, Error>
+Http2Upstream::on_downstream_abort_request(Downstream *downstream,
+                                           unsigned int status_code) {
+  if (auto rv = error_reply(downstream, status_code); !rv) {
+    return rv;
   }
 
   handler_->signal_write();
-  return 0;
+  return {};
 }
 
-int Http2Upstream::on_downstream_abort_request_with_https_redirect(
-    Downstream *downstream) {
-  int rv;
-
-  rv = redirect_to_https(downstream);
-  if (rv != 0) {
-    return -1;
+std::expected<void, Error>
+Http2Upstream::on_downstream_abort_request_with_https_redirect(
+  Downstream *downstream) {
+  if (auto rv = redirect_to_https(downstream); !rv) {
+    return rv;
   }
 
   handler_->signal_write();
-  return 0;
+  return {};
 }
 
-int Http2Upstream::redirect_to_https(Downstream *downstream) {
+std::expected<void, Error>
+Http2Upstream::redirect_to_https(Downstream *downstream) {
   auto &req = downstream->request();
-  if (req.regular_connect_method() || req.scheme != "http") {
+  if (req.regular_connect_method() || req.scheme != "http"sv) {
     return error_reply(downstream, 400);
   }
 
-  auto authority = util::extract_host(req.authority);
-  if (authority.empty()) {
+  auto maybe_authority = util::extract_host(req.authority);
+  if (!maybe_authority) {
     return error_reply(downstream, 400);
   }
 
@@ -1967,66 +1932,79 @@ int Http2Upstream::redirect_to_https(Downstream *downstream) {
   auto config = get_config();
   auto &httpconf = config->http;
 
-  StringRef loc;
-  if (httpconf.redirect_https_port == StringRef::from_lit("443")) {
-    loc = concat_string_ref(balloc, StringRef::from_lit("https://"), authority,
-                            req.path);
+  std::string_view loc;
+  if (httpconf.redirect_https_port == "443"sv) {
+    loc = concat_string_ref(balloc, "https://"sv, *maybe_authority, req.path);
   } else {
-    loc = concat_string_ref(balloc, StringRef::from_lit("https://"), authority,
-                            StringRef::from_lit(":"),
+    loc = concat_string_ref(balloc, "https://"sv, *maybe_authority, ":"sv,
                             httpconf.redirect_https_port, req.path);
   }
 
   auto &resp = downstream->response();
   resp.http_status = 308;
-  resp.fs.add_header_token(StringRef::from_lit("location"), loc, false,
-                           http2::HD_LOCATION);
+  resp.fs.add_header_token("location"sv, loc, false, http2::HD_LOCATION);
 
-  return send_reply(downstream, nullptr, 0);
+  return send_reply(downstream, {});
 }
 
-int Http2Upstream::consume(int32_t stream_id, size_t len) {
+std::expected<void, Error> Http2Upstream::consume(int32_t stream_id,
+                                                  size_t len) {
   int rv;
 
   auto faddr = handler_->get_upstream_addr();
 
   if (faddr->alt_mode != UpstreamAltMode::NONE) {
-    return 0;
+    return {};
   }
 
   rv = nghttp2_session_consume(session_, stream_id, len);
 
   if (rv != 0) {
-    ULOG(WARN, this) << "nghttp2_session_consume() returned error: "
-                     << nghttp2_strerror(rv);
-    return -1;
+    Log{WARN, this} << "nghttp2_session_consume() returned error: "
+                    << nghttp2_strerror(rv);
+    return std::unexpected{Error::HTTP2};
   }
 
-  return 0;
+  return {};
 }
+
+namespace {
+std::string format_nva(std::span<const nghttp2_nv> nva) {
+  std::string s;
+
+  for (auto &nv : nva) {
+    s += tty_http_hd();
+    s += as_string_view(nv.name, nv.namelen);
+    s += tty_rst();
+    s += ": ";
+    s += as_string_view(nv.value, nv.valuelen);
+    s += '\n';
+  }
+
+  return s;
+}
+} // namespace
 
 void Http2Upstream::log_response_headers(
-    Downstream *downstream, const std::vector<nghttp2_nv> &nva) const {
-  std::stringstream ss;
-  for (auto &nv : nva) {
-    ss << TTY_HTTP_HD << StringRef{nv.name, nv.namelen} << TTY_RST << ": "
-       << StringRef{nv.value, nv.valuelen} << "\n";
-  }
-  ULOG(INFO, this) << "HTTP response headers. stream_id="
-                   << downstream->get_stream_id() << "\n"
-                   << ss.str();
+  Downstream *downstream, const std::vector<nghttp2_nv> &nva) const {
+  Log{INFO, this} << "HTTP response headers. stream_id="
+                  << downstream->get_stream_id() << "\n"
+                  << format_nva(nva);
 }
 
-int Http2Upstream::on_timeout(Downstream *downstream) {
-  if (LOG_ENABLED(INFO)) {
-    ULOG(INFO, this) << "Stream timeout stream_id="
-                     << downstream->get_stream_id();
+std::expected<void, Error> Http2Upstream::on_timeout(Downstream *downstream) {
+  if (log_enabled(INFO)) {
+    Log{INFO, this} << "Stream timeout stream_id="
+                    << downstream->get_stream_id();
   }
 
-  rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+  if (auto rv = rst_stream(downstream, NGHTTP2_INTERNAL_ERROR); !rv) {
+    return rv;
+  }
+
   handler_->signal_write();
 
-  return 0;
+  return {};
 }
 
 void Http2Upstream::on_handler_delete() {
@@ -2038,9 +2016,8 @@ void Http2Upstream::on_handler_delete() {
   }
 }
 
-int Http2Upstream::on_downstream_reset(Downstream *downstream, bool no_retry) {
-  int rv;
-
+std::expected<void, Error>
+Http2Upstream::on_downstream_reset(Downstream *downstream, bool no_retry) {
   if (downstream->get_dispatch_state() != DispatchState::ACTIVE) {
     // This is error condition when we failed push_request_headers()
     // in initiate_downstream().  Otherwise, we have
@@ -2049,22 +2026,26 @@ int Http2Upstream::on_downstream_reset(Downstream *downstream, bool no_retry) {
     downstream->pop_downstream_connection();
     handler_->signal_write();
 
-    return 0;
+    return {};
   }
 
   if (!downstream->request_submission_ready()) {
     if (downstream->get_response_state() == DownstreamState::MSG_COMPLETE) {
       // We have got all response body already.  Send it off.
       downstream->pop_downstream_connection();
-      return 0;
+      return {};
     }
     // pushed stream is handled here
-    rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+
+    // Ignore the error otherwise we might delete ClientHandler twice.
+    // See Http2Session.
+    (void)rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+
     downstream->pop_downstream_connection();
 
     handler_->signal_write();
 
-    return 0;
+    return {};
   }
 
   downstream->pop_downstream_connection();
@@ -2073,7 +2054,7 @@ int Http2Upstream::on_downstream_reset(Downstream *downstream, bool no_retry) {
 
   std::unique_ptr<DownstreamConnection> dconn;
 
-  rv = 0;
+  auto err = Error::INTERNAL;
 
   if (no_retry || downstream->no_more_retry()) {
     goto fail;
@@ -2083,216 +2064,46 @@ int Http2Upstream::on_downstream_reset(Downstream *downstream, bool no_retry) {
   // downstream connection.
 
   for (;;) {
-    auto dconn = handler_->get_downstream_connection(rv, downstream);
-    if (!dconn) {
+    auto maybe_dconn = handler_->get_downstream_connection(downstream);
+    if (!maybe_dconn) {
+      err = maybe_dconn.error();
       goto fail;
     }
 
-    rv = downstream->attach_downstream_connection(std::move(dconn));
-    if (rv == 0) {
+    if (downstream->attach_downstream_connection(std::move(*maybe_dconn))) {
       break;
     }
   }
 
-  rv = downstream->push_request_headers();
-  if (rv != 0) {
+  if (auto rv = downstream->push_request_headers(); !rv) {
+    err = rv.error();
     goto fail;
   }
 
-  return 0;
+  return {};
 
 fail:
-  if (rv == SHRPX_ERR_TLS_REQUIRED) {
-    rv = on_downstream_abort_request_with_https_redirect(downstream);
-  } else {
-    rv = on_downstream_abort_request(downstream, 502);
-  }
-  if (rv != 0) {
-    rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
+  if (!(err == Error::TLS_REQUIRED
+          ? on_downstream_abort_request_with_https_redirect(downstream)
+          : on_downstream_abort_request(downstream, 502))) {
+    // Ignore the error otherwise we might delete ClientHandler
+    // twice.  See Http2Session.
+    (void)rst_stream(downstream, NGHTTP2_INTERNAL_ERROR);
   }
   downstream->pop_downstream_connection();
 
   handler_->signal_write();
 
-  return 0;
+  return {};
 }
 
-int Http2Upstream::prepare_push_promise(Downstream *downstream) {
-  int rv;
-
-  const auto &req = downstream->request();
-  auto &resp = downstream->response();
-
-  auto base = http2::get_pure_path_component(req.path);
-  if (base.empty()) {
-    return 0;
-  }
-
-  auto &balloc = downstream->get_block_allocator();
-
-  for (auto &kv : resp.fs.headers()) {
-    if (kv.token != http2::HD_LINK) {
-      continue;
-    }
-    for (auto &link : http2::parse_link_header(kv.value)) {
-      StringRef scheme, authority, path;
-
-      rv = http2::construct_push_component(balloc, scheme, authority, path,
-                                           base, link.uri);
-      if (rv != 0) {
-        continue;
-      }
-
-      if (scheme.empty()) {
-        scheme = req.scheme;
-      }
-
-      if (authority.empty()) {
-        authority = req.authority;
-      }
-
-      if (resp.is_resource_pushed(scheme, authority, path)) {
-        continue;
-      }
-
-      rv = submit_push_promise(scheme, authority, path, downstream);
-      if (rv != 0) {
-        return -1;
-      }
-
-      resp.resource_pushed(scheme, authority, path);
-    }
-  }
-  return 0;
+std::span<struct iovec>
+Http2Upstream::response_riovec(std::span<struct iovec> iov) const {
+  return wb_.riovec(iov);
 }
 
-int Http2Upstream::submit_push_promise(const StringRef &scheme,
-                                       const StringRef &authority,
-                                       const StringRef &path,
-                                       Downstream *downstream) {
-  const auto &req = downstream->request();
-
-  std::vector<nghttp2_nv> nva;
-  // 4 for :method, :scheme, :path and :authority
-  nva.reserve(4 + req.fs.headers().size());
-
-  // juse use "GET" for now
-  nva.push_back(http2::make_nv_ll(":method", "GET"));
-  nva.push_back(http2::make_nv_ls_nocopy(":scheme", scheme));
-  nva.push_back(http2::make_nv_ls_nocopy(":path", path));
-  nva.push_back(http2::make_nv_ls_nocopy(":authority", authority));
-
-  for (auto &kv : req.fs.headers()) {
-    switch (kv.token) {
-    // TODO generate referer
-    case http2::HD__AUTHORITY:
-    case http2::HD__SCHEME:
-    case http2::HD__METHOD:
-    case http2::HD__PATH:
-      continue;
-    case http2::HD_ACCEPT_ENCODING:
-    case http2::HD_ACCEPT_LANGUAGE:
-    case http2::HD_CACHE_CONTROL:
-    case http2::HD_HOST:
-    case http2::HD_USER_AGENT:
-      nva.push_back(http2::make_nv_nocopy(kv.name, kv.value, kv.no_index));
-      break;
-    }
-  }
-
-  auto promised_stream_id = nghttp2_submit_push_promise(
-      session_, NGHTTP2_FLAG_NONE, downstream->get_stream_id(), nva.data(),
-      nva.size(), nullptr);
-
-  if (promised_stream_id < 0) {
-    if (LOG_ENABLED(INFO)) {
-      ULOG(INFO, this) << "nghttp2_submit_push_promise() failed: "
-                       << nghttp2_strerror(promised_stream_id);
-    }
-    if (nghttp2_is_fatal(promised_stream_id)) {
-      return -1;
-    }
-    return 0;
-  }
-
-  if (LOG_ENABLED(INFO)) {
-    std::stringstream ss;
-    for (auto &nv : nva) {
-      ss << TTY_HTTP_HD << StringRef{nv.name, nv.namelen} << TTY_RST << ": "
-         << StringRef{nv.value, nv.valuelen} << "\n";
-    }
-    ULOG(INFO, this) << "HTTP push request headers. promised_stream_id="
-                     << promised_stream_id << "\n"
-                     << ss.str();
-  }
-
-  return 0;
-}
-
-bool Http2Upstream::push_enabled() const {
-  auto config = get_config();
-  return !(config->http2.no_server_push ||
-           nghttp2_session_get_remote_settings(
-               session_, NGHTTP2_SETTINGS_ENABLE_PUSH) == 0 ||
-           config->http2_proxy);
-}
-
-int Http2Upstream::initiate_push(Downstream *downstream, const StringRef &uri) {
-  int rv;
-
-  if (uri.empty() || !push_enabled() ||
-      (downstream->get_stream_id() % 2) == 0) {
-    return 0;
-  }
-
-  const auto &req = downstream->request();
-
-  auto base = http2::get_pure_path_component(req.path);
-  if (base.empty()) {
-    return -1;
-  }
-
-  auto &balloc = downstream->get_block_allocator();
-
-  StringRef scheme, authority, path;
-
-  rv = http2::construct_push_component(balloc, scheme, authority, path, base,
-                                       uri);
-  if (rv != 0) {
-    return -1;
-  }
-
-  if (scheme.empty()) {
-    scheme = req.scheme;
-  }
-
-  if (authority.empty()) {
-    authority = req.authority;
-  }
-
-  auto &resp = downstream->response();
-
-  if (resp.is_resource_pushed(scheme, authority, path)) {
-    return 0;
-  }
-
-  rv = submit_push_promise(scheme, authority, path, downstream);
-
-  if (rv != 0) {
-    return -1;
-  }
-
-  resp.resource_pushed(scheme, authority, path);
-
-  return 0;
-}
-
-int Http2Upstream::response_riovec(struct iovec *iov, int iovcnt) const {
-  if (iovcnt == 0 || wb_.rleft() == 0) {
-    return 0;
-  }
-
-  return wb_.riovec(iov, iovcnt);
+std::span<const uint8_t> Http2Upstream::response_peek() const {
+  return wb_.peek();
 }
 
 void Http2Upstream::response_drain(size_t n) { wb_.drain(n); }
@@ -2300,68 +2111,6 @@ void Http2Upstream::response_drain(size_t n) { wb_.drain(n); }
 bool Http2Upstream::response_empty() const { return wb_.rleft() == 0; }
 
 DefaultMemchunks *Http2Upstream::get_response_buf() { return &wb_; }
-
-Downstream *
-Http2Upstream::on_downstream_push_promise(Downstream *downstream,
-                                          int32_t promised_stream_id) {
-  // promised_stream_id is for backend HTTP/2 session, not for
-  // frontend.
-  auto promised_downstream =
-      std::make_unique<Downstream>(this, handler_->get_mcpool(), 0);
-  auto &promised_req = promised_downstream->request();
-
-  promised_downstream->set_downstream_stream_id(promised_stream_id);
-  // Set associated stream in frontend
-  promised_downstream->set_assoc_stream_id(downstream->get_stream_id());
-
-  promised_downstream->disable_upstream_rtimer();
-
-  promised_req.http_major = 2;
-  promised_req.http_minor = 0;
-
-  promised_req.fs.content_length = 0;
-  promised_req.http2_expect_body = false;
-
-  auto ptr = promised_downstream.get();
-  add_pending_downstream(std::move(promised_downstream));
-  downstream_queue_.mark_active(ptr);
-
-  return ptr;
-}
-
-int Http2Upstream::on_downstream_push_promise_complete(
-    Downstream *downstream, Downstream *promised_downstream) {
-  std::vector<nghttp2_nv> nva;
-
-  const auto &promised_req = promised_downstream->request();
-  const auto &headers = promised_req.fs.headers();
-
-  nva.reserve(headers.size());
-
-  for (auto &kv : headers) {
-    nva.push_back(http2::make_nv(kv.name, kv.value, kv.no_index));
-  }
-
-  auto promised_stream_id = nghttp2_submit_push_promise(
-      session_, NGHTTP2_FLAG_NONE, downstream->get_stream_id(), nva.data(),
-      nva.size(), promised_downstream);
-  if (promised_stream_id < 0) {
-    return -1;
-  }
-
-  promised_downstream->set_stream_id(promised_stream_id);
-
-  return 0;
-}
-
-void Http2Upstream::cancel_premature_downstream(
-    Downstream *promised_downstream) {
-  if (LOG_ENABLED(INFO)) {
-    ULOG(INFO, this) << "Remove premature promised stream "
-                     << promised_downstream;
-  }
-  downstream_queue_.remove_and_get_blocked(promised_downstream, false);
-}
 
 size_t Http2Upstream::get_max_buffer_size() const { return max_buffer_size_; }
 

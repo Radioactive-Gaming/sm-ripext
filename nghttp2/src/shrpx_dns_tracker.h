@@ -27,7 +27,8 @@
 
 #include "shrpx.h"
 
-#include <map>
+#include <unordered_map>
+#include <chrono>
 
 #include "shrpx_dual_dns_resolver.h"
 
@@ -36,16 +37,16 @@ using namespace nghttp2;
 namespace shrpx {
 
 struct DNSQuery {
-  DNSQuery(StringRef host, CompleteCb cb)
-      : host(std::move(host)),
-        cb(std::move(cb)),
-        dlnext(nullptr),
-        dlprev(nullptr),
-        status(DNSResolverStatus::IDLE),
-        in_qlist(false) {}
+  DNSQuery(std::string_view host, CompleteCb cb)
+    : host(std::move(host)),
+      cb(std::move(cb)),
+      dlnext(nullptr),
+      dlprev(nullptr),
+      status(DNSResolverStatus::IDLE),
+      in_qlist(false) {}
 
   // Host name we lookup for.
-  StringRef host;
+  std::string_view host;
   // Callback function called when name lookup finished.  This
   // callback is not called if name lookup finishes within
   // DNSTracker::resolve().
@@ -70,12 +71,12 @@ struct ResolverEntry {
   // result and its expiry time
   Address result;
   // time point when cached result expires.
-  ev_tstamp expiry;
+  std::chrono::steady_clock::time_point expiry;
 };
 
 class DNSTracker {
 public:
-  DNSTracker(struct ev_loop *loop);
+  DNSTracker(struct ev_loop *loop, int family);
   ~DNSTracker();
 
   // Lookups host name described in |dnsq|.  If name lookup finishes
@@ -105,14 +106,16 @@ private:
 
   void add_to_qlist(ResolverEntry &ent, DNSQuery *dnsq);
 
-  std::map<StringRef, ResolverEntry> ents_;
+  std::unordered_map<std::string_view, ResolverEntry> ents_;
   // Periodically iterates ents_, and removes expired entries to avoid
   // excessive use of memory.  Since only backend API can potentially
   // increase memory consumption, interval could be very long.
   ev_timer gc_timer_;
   struct ev_loop *loop_;
+  // IP version preference.
+  int family_;
 };
 
 } // namespace shrpx
 
-#endif // SHRPX_DNS_TRACKER_H
+#endif // !defined(SHRPX_DNS_TRACKER_H)

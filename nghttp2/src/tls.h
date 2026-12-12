@@ -28,54 +28,65 @@
 #include "nghttp2_config.h"
 
 #include <cinttypes>
-
-#include <openssl/ssl.h>
+#include <string_view>
+#include <expected>
 
 #include "ssl_compat.h"
+#include "errors.h"
+
+using namespace std::literals;
+
+#ifdef NGHTTP2_OPENSSL_IS_WOLFSSL
+#  include <wolfssl/options.h>
+#  include <wolfssl/openssl/ssl.h>
+#else // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+#  include <openssl/ssl.h>
+#endif // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
 
 namespace nghttp2 {
 
 namespace tls {
 
-// Acquire OpenSSL global lock to share SSL_CTX across multiple
-// threads. The constructor acquires lock and destructor unlocks.
-class LibsslGlobalLock {
-public:
-  LibsslGlobalLock();
-  LibsslGlobalLock(const LibsslGlobalLock &) = delete;
-  LibsslGlobalLock &operator=(const LibsslGlobalLock &) = delete;
-};
-
-// Recommended general purpose "Modern compatibility" cipher suites by
-// mozilla.
+// Recommended general purpose "Intermediate compatibility" cipher
+// suites for TLSv1.2 by mozilla.
 //
 // https://wiki.mozilla.org/Security/Server_Side_TLS
-constexpr char DEFAULT_CIPHER_LIST[] =
-    "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-"
-    "CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-GCM-"
-    "SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-SHA384:ECDHE-RSA-"
-    "AES256-SHA384:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256";
+inline constexpr auto DEFAULT_CIPHER_LIST =
+  "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-"
+  "AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-"
+  "POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-"
+  "AES256-GCM-SHA384"sv;
 
-constexpr char DEFAULT_TLS13_CIPHER_LIST[] =
-#if OPENSSL_1_1_1_API
-    TLS_DEFAULT_CIPHERSUITES
-#else  // !OPENSSL_1_1_1_API
-    ""
-#endif // !OPENSSL_1_1_1_API
-    ;
+// Recommended general purpose "Modern compatibility" cipher suites
+// for TLSv1.3 by mozilla.
+//
+// https://wiki.mozilla.org/Security/Server_Side_TLS
+inline constexpr auto DEFAULT_TLS13_CIPHER_LIST =
+#if defined(NGHTTP2_GENUINE_OPENSSL) ||                                        \
+  defined(NGHTTP2_OPENSSL_IS_LIBRESSL) || defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+  "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:"
+  "TLS_CHACHA20_POLY1305_SHA256"sv
+#else  // !defined(NGHTTP2_GENUINE_OPENSSL) &&
+       // !defined(NGHTTP2_OPENSSL_IS_LIBRESSL) &&
+       // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+  ""sv
+#endif // !defined(NGHTTP2_GENUINE_OPENSSL) &&
+       // !defined(NGHTTP2_OPENSSL_IS_LIBRESSL) &&
+       // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+  ;
 
-constexpr auto NGHTTP2_TLS_MIN_VERSION = TLS1_VERSION;
+inline constexpr auto NGHTTP2_TLS_MIN_VERSION = TLS1_VERSION;
 #ifdef TLS1_3_VERSION
-constexpr auto NGHTTP2_TLS_MAX_VERSION = TLS1_3_VERSION;
-#else  // !TLS1_3_VERSION
-constexpr auto NGHTTP2_TLS_MAX_VERSION = TLS1_2_VERSION;
-#endif // !TLS1_3_VERSION
+inline constexpr auto NGHTTP2_TLS_MAX_VERSION = TLS1_3_VERSION;
+#else  // !defined(TLS1_3_VERSION)
+inline constexpr auto NGHTTP2_TLS_MAX_VERSION = TLS1_2_VERSION;
+#endif // !defined(TLS1_3_VERSION)
 
-const char *get_tls_protocol(SSL *ssl);
+std::string_view get_tls_protocol(SSL *ssl);
 
 struct TLSSessionInfo {
   const char *cipher;
-  const char *protocol;
+  std::string_view protocol;
   const uint8_t *session_id;
   bool session_reused;
   size_t session_id_length;
@@ -87,26 +98,45 @@ TLSSessionInfo *get_tls_session_info(TLSSessionInfo *tls_info, SSL *ssl);
 bool check_http2_tls_version(SSL *ssl);
 
 // Returns true iff the negotiated cipher suite is in HTTP/2 cipher
-// black list.
-bool check_http2_cipher_black_list(SSL *ssl);
+// block list.
+bool check_http2_cipher_block_list(SSL *ssl);
 
 // Returns true if SSL/TLS requirement for HTTP/2 is fulfilled.
 // To fulfill the requirement, the following 2 terms must be hold:
 //
 // 1. The negotiated protocol must be TLSv1.2.
-// 2. The negotiated cipher cuite is not listed in the black list
+// 2. The negotiated cipher cuite is not listed in the block list
 //    described in RFC 7540.
 bool check_http2_requirement(SSL *ssl);
 
-// Initializes OpenSSL library
-void libssl_init();
+// Sets TLS min and max versions to |ssl_ctx|.
+std::expected<void, Error> ssl_ctx_set_proto_versions(SSL_CTX *ssl_ctx, int min,
+                                                      int max);
 
-// Sets TLS min and max versions to |ssl_ctx|.  This function returns
-// 0 if it succeeds, or -1.
-int ssl_ctx_set_proto_versions(SSL_CTX *ssl_ctx, int min, int max);
+inline constexpr uint16_t CERTIFICATE_COMPRESSION_ALGO_BROTLI = 2;
 
+#if defined(NGHTTP2_OPENSSL_IS_BORINGSSL) && defined(HAVE_LIBBROTLI)
+int cert_compress(SSL *ssl, CBB *out, const uint8_t *in, size_t in_len);
+
+int cert_decompress(SSL *ssl, CRYPTO_BUFFER **out, size_t uncompressed_len,
+                    const uint8_t *in, size_t in_len);
+#endif // defined(NGHTTP2_OPENSSL_IS_BORINGSSL) &&
+       // defined(HAVE_LIBBROTLI)
+
+// Setup keylog callback.
+std::expected<void, Error> setup_keylog_callback(SSL_CTX *ssl_ctx);
+
+const EVP_CIPHER *aes_128_cbc();
+
+const EVP_CIPHER *aes_256_cbc();
+
+const EVP_CIPHER *aes_128_ecb();
+
+const EVP_MD *sha256();
+
+const EVP_MD *sha1();
 } // namespace tls
 
 } // namespace nghttp2
 
-#endif // TLS_H
+#endif // !defined(TLS_H)

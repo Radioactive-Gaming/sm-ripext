@@ -27,14 +27,22 @@
 
 #ifdef HAVE_CONFIG_H
 #  include <config.h>
-#endif // HAVE_CONFIG_H
+#endif // defined(HAVE_CONFIG_H)
+
+#define MUNIT_ENABLE_ASSERT_ALIASES
+
+#include "munitxx.h"
 
 namespace shrpx {
 
-void test_shrpx_tls_create_lookup_tree(void);
-void test_shrpx_tls_cert_lookup_tree_add_ssl_ctx(void);
-void test_shrpx_tls_tls_hostname_match(void);
+extern const MunitSuite tls_suite;
+
+munit_void_test_decl(test_shrpx_tls_create_lookup_tree)
+munit_void_test_decl(test_shrpx_tls_cert_lookup_tree_add_ssl_ctx)
+munit_void_test_decl(test_shrpx_tls_tls_hostname_match)
+munit_void_test_decl(test_shrpx_tls_verify_numeric_hostname)
+munit_void_test_decl(test_shrpx_tls_verify_dns_hostname)
 
 } // namespace shrpx
 
-#endif // SHRPX_TLS_TEST_H
+#endif // !defined(SHRPX_TLS_TEST_H)

@@ -29,46 +29,47 @@
 
 #include <sys/uio.h>
 
+#include <expected>
+
 #include <ev.h>
 
-#include <openssl/ssl.h>
+#include "ssl_compat.h"
+
+#ifdef NGHTTP2_OPENSSL_IS_WOLFSSL
+#  include <wolfssl/options.h>
+#  include <wolfssl/openssl/ssl.h>
+#else // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+#  include <openssl/ssl.h>
+#endif // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+
+#include <nghttp2/nghttp2.h>
+
+#ifdef ENABLE_HTTP3
+#  include <ngtcp2/ngtcp2_crypto.h>
+#endif // defined(ENABLE_HTTP3)
 
 #include "shrpx_rate_limit.h"
 #include "shrpx_error.h"
 #include "memchunk.h"
+#include "errors.h"
 
 namespace shrpx {
-
-struct MemcachedRequest;
 
 namespace tls {
 struct TLSSessionCache;
 } // namespace tls
 
-enum class TLSHandshakeState {
-  NORMAL,
-  WAIT_FOR_SESSION_CACHE,
-  GOT_SESSION_CACHE,
-  CANCEL_SESSION_CACHE,
-  WRITE_STARTED,
-};
-
 struct TLSConnection {
-  DefaultMemchunks wbuf;
-  DefaultPeekMemchunks rbuf;
   // Stores TLSv1.3 early data.
   DefaultMemchunks earlybuf;
   SSL *ssl;
-  SSL_SESSION *cached_session;
-  MemcachedRequest *cached_session_lookup_req;
   tls::TLSSessionCache *client_session_cache;
-  ev_tstamp last_write_idle;
+  std::chrono::steady_clock::time_point last_write_idle;
   size_t warmup_writelen;
   // length passed to SSL_write and SSL_read last time.  This is
   // required since these functions require the exact same parameters
   // on non-blocking I/O.
   size_t last_writelen, last_readlen;
-  TLSHandshakeState handshake_state;
   bool initial_handshake_done;
   bool reneg_started;
   // true if ssl is prepared to do handshake as server.
@@ -108,23 +109,23 @@ struct Connection {
   void prepare_client_handshake();
   void prepare_server_handshake();
 
-  int tls_handshake();
-  int write_tls_pending_handshake();
+  std::expected<void, Error> tls_handshake();
+  std::expected<void, Error> write_tls_pending_handshake();
 
-  int check_http2_requirement();
+  std::expected<void, Error> check_http2_requirement();
 
   // All write_* and writev_clear functions return number of bytes
   // written.  If nothing cannot be written (e.g., there is no
   // allowance in RateLimit or underlying connection blocks), return
-  // 0.  SHRPX_ERR_NETWORK is returned in case of error.
+  // 0.  Error::NETWORK is returned in case of error.
   //
   // All read_* functions return number of bytes read.  If nothing
   // cannot be read (e.g., there is no allowance in Ratelimit or
-  // underlying connection blocks), return 0.  SHRPX_ERR_EOF is
-  // returned in case of EOF and no data was read.  Otherwise
-  // SHRPX_ERR_NETWORK is return in case of error.
-  ssize_t write_tls(const void *data, size_t len);
-  ssize_t read_tls(void *data, size_t len);
+  // underlying connection blocks), return empty span.
+  // Error::RECV_EOF is returned in case of EOF and no data was read.
+  // Otherwise Error::NETWORK is return in case of error.
+  std::expected<size_t, Error> write_tls(std::span<const uint8_t> data);
+  std::expected<std::span<uint8_t>, Error> read_tls(std::span<uint8_t> data);
 
   size_t get_tls_write_limit();
   // Updates the number of bytes written in warm up period.
@@ -133,15 +134,20 @@ struct Connection {
   // determine fallback to short record size mode.
   void start_tls_write_idle();
 
-  ssize_t write_clear(const void *data, size_t len);
-  ssize_t writev_clear(struct iovec *iov, int iovcnt);
-  ssize_t read_clear(void *data, size_t len);
+  std::expected<size_t, Error> write_clear(std::span<const uint8_t> data);
+  std::expected<size_t, Error> writev_clear(std::span<struct iovec> iov);
+  std::expected<std::span<uint8_t>, Error> read_clear(std::span<uint8_t> data);
+  // Read at most |len| bytes of data from socket without rate limit.
+  std::expected<std::span<uint8_t>, Error>
+  read_nolim_clear(std::span<uint8_t> data);
+  // Peek at most |len| bytes of data from socket without rate limit.
+  std::expected<std::span<uint8_t>, Error> peek_clear(std::span<uint8_t> data);
 
   void handle_tls_pending_read();
 
   void set_ssl(SSL *ssl);
 
-  int get_tcp_hint(TCPHint *hint) const;
+  std::expected<TCPHint, Error> get_tcp_hint() const;
 
   // These functions are provided for read timer which is frequently
   // restarted.  We do a trick to make a bit more efficient than just
@@ -149,11 +155,15 @@ struct Connection {
 
   // Restarts read timer with timeout value |t|.
   void again_rt(ev_tstamp t);
-  // Restarts read timer without chainging timeout.
+  // Restarts read timer without changing timeout.
   void again_rt();
   // Returns true if read timer expired.
   bool expired_rt();
 
+#ifdef ENABLE_HTTP3
+  // This must be the first member of Connection.
+  ngtcp2_crypto_conn_ref conn_ref;
+#endif // defined(ENABLE_HTTP3)
   TLSConnection tls;
   ev_io wev;
   ev_io rev;
@@ -165,21 +175,23 @@ struct Connection {
   void *data;
   int fd;
   size_t tls_dyn_rec_warmup_threshold;
-  ev_tstamp tls_dyn_rec_idle_timeout;
+  std::chrono::steady_clock::duration tls_dyn_rec_idle_timeout;
   // Application protocol used over the connection.  This field is not
   // used in this object at the moment.  The rest of the program may
   // use this value when it is useful.
   Proto proto;
   // The point of time when last read is observed.  Note: since we use
   // |rt| as idle timer, the activity is not limited to read.
-  ev_tstamp last_read;
+  std::chrono::steady_clock::time_point last_read;
   // Timeout for read timer |rt|.
   ev_tstamp read_timeout;
 };
 
-// Creates BIO_method shared by all SSL objects.
-BIO_METHOD *create_bio_method();
+#ifdef ENABLE_HTTP3
+static_assert(std::is_standard_layout<Connection>::value,
+              "Connection is not standard layout");
+#endif // defined(ENABLE_HTTP3)
 
 } // namespace shrpx
 
-#endif // SHRPX_CONNECTION_H
+#endif // !defined(SHRPX_CONNECTION_H)

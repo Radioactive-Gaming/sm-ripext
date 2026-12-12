@@ -36,190 +36,166 @@ namespace nghttp2 {
 
 namespace base64 {
 
-namespace {
-constexpr char B64_CHARS[] = {
-    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
-    'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
-    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
-    'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '/',
+inline constexpr char B64_CHARS[] = {
+  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+  'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+  'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+  'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '/',
 };
-} // namespace
-
-template <typename InputIt> std::string encode(InputIt first, InputIt last) {
-  std::string res;
-  size_t len = last - first;
-  if (len == 0) {
-    return res;
-  }
-  size_t r = len % 3;
-  res.resize((len + 2) / 3 * 4);
-  auto j = last - r;
-  auto p = std::begin(res);
-  while (first != j) {
-    uint32_t n = static_cast<uint8_t>(*first++) << 16;
-    n += static_cast<uint8_t>(*first++) << 8;
-    n += static_cast<uint8_t>(*first++);
-    *p++ = B64_CHARS[n >> 18];
-    *p++ = B64_CHARS[(n >> 12) & 0x3fu];
-    *p++ = B64_CHARS[(n >> 6) & 0x3fu];
-    *p++ = B64_CHARS[n & 0x3fu];
-  }
-
-  if (r == 2) {
-    uint32_t n = static_cast<uint8_t>(*first++) << 16;
-    n += static_cast<uint8_t>(*first++) << 8;
-    *p++ = B64_CHARS[n >> 18];
-    *p++ = B64_CHARS[(n >> 12) & 0x3fu];
-    *p++ = B64_CHARS[(n >> 6) & 0x3fu];
-    *p++ = '=';
-  } else if (r == 1) {
-    uint32_t n = static_cast<uint8_t>(*first++) << 16;
-    *p++ = B64_CHARS[n >> 18];
-    *p++ = B64_CHARS[(n >> 12) & 0x3fu];
-    *p++ = '=';
-    *p++ = '=';
-  }
-  return res;
-}
 
 constexpr size_t encode_length(size_t n) { return (n + 2) / 3 * 4; }
 
-template <typename InputIt, typename OutputIt>
-OutputIt encode(InputIt first, InputIt last, OutputIt d_first) {
-  size_t len = last - first;
+template <std::forward_iterator I, std::weakly_incrementable O>
+requires(std::indirectly_writable<O, char>)
+constexpr O encode(I first, I last, O result) {
+  using result_type = std::iter_value_t<O>;
+
+  auto len = std::ranges::distance(first, last);
   if (len == 0) {
-    return d_first;
-  }
-  auto r = len % 3;
-  auto j = last - r;
-  auto p = d_first;
-  while (first != j) {
-    uint32_t n = static_cast<uint8_t>(*first++) << 16;
-    n += static_cast<uint8_t>(*first++) << 8;
-    n += static_cast<uint8_t>(*first++);
-    *p++ = B64_CHARS[n >> 18];
-    *p++ = B64_CHARS[(n >> 12) & 0x3fu];
-    *p++ = B64_CHARS[(n >> 6) & 0x3fu];
-    *p++ = B64_CHARS[n & 0x3fu];
+    return result;
   }
 
-  switch (r) {
+  auto p = result;
+
+  for (;;) {
+    len = std::ranges::distance(first, last);
+    if (len < 3) {
+      break;
+    }
+
+    auto n = static_cast<uint32_t>(static_cast<uint8_t>(*first++) << 16);
+    n += static_cast<uint32_t>(static_cast<uint8_t>(*first++) << 8);
+    n += static_cast<uint8_t>(*first++);
+    *p++ = static_cast<result_type>(B64_CHARS[n >> 18]);
+    *p++ = static_cast<result_type>(B64_CHARS[(n >> 12) & 0x3FU]);
+    *p++ = static_cast<result_type>(B64_CHARS[(n >> 6) & 0x3FU]);
+    *p++ = static_cast<result_type>(B64_CHARS[n & 0x3FU]);
+  }
+
+  switch (len) {
   case 2: {
-    uint32_t n = static_cast<uint8_t>(*first++) << 16;
-    n += static_cast<uint8_t>(*first++) << 8;
-    *p++ = B64_CHARS[n >> 18];
-    *p++ = B64_CHARS[(n >> 12) & 0x3fu];
-    *p++ = B64_CHARS[(n >> 6) & 0x3fu];
+    auto n = static_cast<uint32_t>(static_cast<uint8_t>(*first++) << 16);
+    n += static_cast<uint32_t>(static_cast<uint8_t>(*first++) << 8);
+    *p++ = static_cast<result_type>(B64_CHARS[n >> 18]);
+    *p++ = static_cast<result_type>(B64_CHARS[(n >> 12) & 0x3FU]);
+    *p++ = static_cast<result_type>(B64_CHARS[(n >> 6) & 0x3FU]);
     *p++ = '=';
     break;
   }
   case 1: {
-    uint32_t n = static_cast<uint8_t>(*first++) << 16;
-    *p++ = B64_CHARS[n >> 18];
-    *p++ = B64_CHARS[(n >> 12) & 0x3fu];
+    auto n = static_cast<uint32_t>(static_cast<uint8_t>(*first++) << 16);
+    *p++ = static_cast<result_type>(B64_CHARS[n >> 18]);
+    *p++ = static_cast<result_type>(B64_CHARS[(n >> 12) & 0x3FU]);
     *p++ = '=';
     *p++ = '=';
     break;
   }
   }
-  return p;
-}
-
-template <typename InputIt>
-InputIt next_decode_input(InputIt first, InputIt last, const int *tbl) {
-  for (; first != last; ++first) {
-    if (tbl[static_cast<size_t>(*first)] != -1 || *first == '=') {
-      break;
-    }
-  }
-  return first;
-}
-
-template <typename InputIt, typename OutputIt>
-OutputIt decode(InputIt first, InputIt last, OutputIt d_first) {
-  static constexpr int INDEX_TABLE[] = {
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63, 52, 53, 54, 55, 56, 57,
-      58, 59, 60, 61, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,
-      7,  8,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-      25, -1, -1, -1, -1, -1, -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
-      37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-      -1, -1, -1, -1};
-  assert(std::distance(first, last) % 4 == 0);
-  auto p = d_first;
-  for (; first != last;) {
-    uint32_t n = 0;
-    for (int i = 1; i <= 4; ++i, ++first) {
-      auto idx = INDEX_TABLE[static_cast<size_t>(*first)];
-      if (idx == -1) {
-        if (i <= 2) {
-          return d_first;
-        }
-        if (i == 3) {
-          if (*first == '=' && *(first + 1) == '=' && first + 2 == last) {
-            *p++ = n >> 16;
-            return p;
-          }
-          return d_first;
-        }
-        if (*first == '=' && first + 1 == last) {
-          *p++ = n >> 16;
-          *p++ = n >> 8 & 0xffu;
-          return p;
-        }
-        return d_first;
-      }
-
-      n += idx << (24 - i * 6);
-    }
-
-    *p++ = n >> 16;
-    *p++ = n >> 8 & 0xffu;
-    *p++ = n & 0xffu;
-  }
 
   return p;
 }
 
-template <typename InputIt> std::string decode(InputIt first, InputIt last) {
-  auto len = std::distance(first, last);
-  if (len % 4 != 0) {
-    return "";
-  }
+template <std::ranges::forward_range R, std::weakly_incrementable O>
+requires(std::indirectly_writable<O, char> &&
+         !std::is_array_v<std::remove_cvref_t<R>>)
+constexpr O encode(R &&r, O result) {
+  return encode(std::ranges::begin(r), std::ranges::end(r), std::move(result));
+}
+
+template <std::ranges::sized_range R>
+requires(!std::is_array_v<std::remove_cvref_t<R>>)
+constexpr std::string encode(R &&r) {
   std::string res;
-  res.resize(len / 4 * 3);
+  auto len = std::ranges::size(r);
+  if (len == 0) {
+    return res;
+  }
 
-  res.erase(decode(first, last, std::begin(res)), std::end(res));
+  res.resize_and_overwrite((len + 2) / 3 * 4, [&r](auto p, auto len) {
+    return std::ranges::distance(p, encode(r, p));
+  });
 
   return res;
 }
 
-template <typename InputIt>
-StringRef decode(BlockAllocator &balloc, InputIt first, InputIt last) {
-  auto len = std::distance(first, last);
+inline constexpr int B64_INDEX_TABLE[] = {
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, 62, -1, -1, -1, 63, 52, 53, 54, 55, 56, 57, 58, 59, 60,
+  61, -1, -1, -1, -1, -1, -1, -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10,
+  11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1,
+  -1, -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+  43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+  -1, -1, -1, -1, -1, -1, -1, -1, -1};
+
+template <std::forward_iterator I, std::weakly_incrementable O>
+requires(std::indirectly_writable<O, uint8_t>)
+constexpr O decode(I first, I last, O result) {
+  using result_type = std::iter_value_t<O>;
+
+  assert(std::ranges::distance(first, last) % 4 == 0);
+  auto p = result;
+  for (; first != last;) {
+    uint32_t n = 0;
+    for (int i = 1; i <= 4; ++i, ++first) {
+      auto idx =
+        B64_INDEX_TABLE[static_cast<size_t>(static_cast<uint8_t>(*first))];
+      if (idx == -1) {
+        if (i <= 2) {
+          return result;
+        }
+        if (i == 3) {
+          if (*first == '=' && *std::ranges::next(first, 1) == '=' &&
+              std::ranges::next(first, 2) == last) {
+            *p++ = static_cast<result_type>(n >> 16);
+            return p;
+          }
+          return result;
+        }
+        if (*first == '=' && std::ranges::next(first, 1) == last) {
+          *p++ = static_cast<result_type>(n >> 16);
+          *p++ = n >> 8 & 0xFFU;
+          return p;
+        }
+        return result;
+      }
+
+      n += static_cast<uint32_t>(idx) << (24 - i * 6);
+    }
+
+    *p++ = static_cast<result_type>(n >> 16);
+    *p++ = n >> 8 & 0xFFU;
+    *p++ = n & 0xFFU;
+  }
+
+  return p;
+}
+
+template <std::ranges::sized_range R>
+requires(!std::is_array_v<std::remove_cvref_t<R>>)
+std::span<const uint8_t> decode(BlockAllocator &balloc, R &&r) {
+  auto len = std::ranges::size(r);
   if (len % 4 != 0) {
-    return StringRef::from_lit("");
+    return {};
   }
   auto iov = make_byte_ref(balloc, len / 4 * 3 + 1);
-  auto p = iov.base;
+  auto p = std::ranges::begin(iov);
 
-  p = decode(first, last, p);
+  p = decode(std::ranges::begin(r), std::ranges::end(r), p);
   *p = '\0';
 
-  return StringRef{iov.base, p};
+  return {std::ranges::begin(iov), p};
 }
 
 } // namespace base64
 
 } // namespace nghttp2
 
-#endif // BASE64_H
+#endif // !defined(BASE64_H)

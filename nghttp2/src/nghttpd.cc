@@ -24,13 +24,9 @@
  */
 #include "nghttp2_config.h"
 
-#ifdef __sgi
-#  define daemon _daemonize
-#endif
-
 #ifdef HAVE_UNISTD_H
 #  include <unistd.h>
-#endif // HAVE_UNISTD_H
+#endif // defined(HAVE_UNISTD_H)
 #include <signal.h>
 #include <getopt.h>
 
@@ -40,9 +36,8 @@
 #include <string>
 #include <iostream>
 #include <string>
+#include <print>
 
-#include <openssl/ssl.h>
-#include <openssl/err.h>
 #include <nghttp2/nghttp2.h>
 
 #include "app_helper.h"
@@ -55,7 +50,7 @@ namespace nghttp2 {
 namespace {
 int parse_push_config(Config &config, const char *optarg) {
   const char *eq = strchr(optarg, '=');
-  if (eq == NULL) {
+  if (eq == nullptr) {
     return -1;
   }
   auto &paths = config.push[std::string(optarg, eq)];
@@ -63,7 +58,7 @@ int parse_push_config(Config &config, const char *optarg) {
   auto i = eq + 1;
   for (;;) {
     const char *j = strchr(i, ',');
-    if (j == NULL) {
+    if (j == nullptr) {
       j = optarg_end;
     }
     paths.emplace_back(i, j);
@@ -79,9 +74,7 @@ int parse_push_config(Config &config, const char *optarg) {
 } // namespace
 
 namespace {
-void print_version(std::ostream &out) {
-  out << "nghttpd nghttp2/" NGHTTP2_VERSION << std::endl;
-}
+void print_version() { std::println("nghttpd nghttp2/" NGHTTP2_VERSION); }
 } // namespace
 
 namespace {
@@ -178,6 +171,11 @@ Options:
       << config.mime_types_file << R"(
   --no-content-length
               Don't send content-length header field.
+  --groups=<GROUPS>
+              Specify the supported groups.
+              Default: )"
+      << config.groups << R"(
+  --ktls      Enable ktls.
   --version   Display version information and exit.
   -h, --help  Display this help and exit.
 
@@ -190,12 +188,6 @@ Options:
 } // namespace
 
 int main(int argc, char **argv) {
-  tls::libssl_init();
-
-#ifndef NOTHREADS
-  tls::LibsslGlobalLock lock;
-#endif // NOTHREADS
-
   Config config;
   bool color = false;
   auto mime_types_file_set_manually = false;
@@ -203,32 +195,35 @@ int main(int argc, char **argv) {
   while (1) {
     static int flag = 0;
     constexpr static option long_options[] = {
-        {"address", required_argument, nullptr, 'a'},
-        {"daemon", no_argument, nullptr, 'D'},
-        {"htdocs", required_argument, nullptr, 'd'},
-        {"help", no_argument, nullptr, 'h'},
-        {"verbose", no_argument, nullptr, 'v'},
-        {"verify-client", no_argument, nullptr, 'V'},
-        {"header-table-size", required_argument, nullptr, 'c'},
-        {"push", required_argument, nullptr, 'p'},
-        {"padding", required_argument, nullptr, 'b'},
-        {"max-concurrent-streams", required_argument, nullptr, 'm'},
-        {"workers", required_argument, nullptr, 'n'},
-        {"error-gzip", no_argument, nullptr, 'e'},
-        {"window-bits", required_argument, nullptr, 'w'},
-        {"connection-window-bits", required_argument, nullptr, 'W'},
-        {"no-tls", no_argument, &flag, 1},
-        {"color", no_argument, &flag, 2},
-        {"version", no_argument, &flag, 3},
-        {"dh-param-file", required_argument, &flag, 4},
-        {"early-response", no_argument, &flag, 5},
-        {"trailer", required_argument, &flag, 6},
-        {"hexdump", no_argument, &flag, 7},
-        {"echo-upload", no_argument, &flag, 8},
-        {"mime-types-file", required_argument, &flag, 9},
-        {"no-content-length", no_argument, &flag, 10},
-        {"encoder-header-table-size", required_argument, &flag, 11},
-        {nullptr, 0, nullptr, 0}};
+      {"address", required_argument, nullptr, 'a'},
+      {"daemon", no_argument, nullptr, 'D'},
+      {"htdocs", required_argument, nullptr, 'd'},
+      {"help", no_argument, nullptr, 'h'},
+      {"verbose", no_argument, nullptr, 'v'},
+      {"verify-client", no_argument, nullptr, 'V'},
+      {"header-table-size", required_argument, nullptr, 'c'},
+      {"push", required_argument, nullptr, 'p'},
+      {"padding", required_argument, nullptr, 'b'},
+      {"max-concurrent-streams", required_argument, nullptr, 'm'},
+      {"workers", required_argument, nullptr, 'n'},
+      {"error-gzip", no_argument, nullptr, 'e'},
+      {"window-bits", required_argument, nullptr, 'w'},
+      {"connection-window-bits", required_argument, nullptr, 'W'},
+      {"no-tls", no_argument, &flag, 1},
+      {"color", no_argument, &flag, 2},
+      {"version", no_argument, &flag, 3},
+      {"dh-param-file", required_argument, &flag, 4},
+      {"early-response", no_argument, &flag, 5},
+      {"trailer", required_argument, &flag, 6},
+      {"hexdump", no_argument, &flag, 7},
+      {"echo-upload", no_argument, &flag, 8},
+      {"mime-types-file", required_argument, &flag, 9},
+      {"no-content-length", no_argument, &flag, 10},
+      {"encoder-header-table-size", required_argument, &flag, 11},
+      {"ktls", no_argument, &flag, 12},
+      {"no-rfc7540-pri", no_argument, &flag, 13},
+      {"groups", required_argument, &flag, 14},
+      {nullptr, 0, nullptr, 0}};
     int option_index = 0;
     int c = getopt_long(argc, argv, "DVb:c:d:ehm:n:p:va:w:W:", long_options,
                         &option_index);
@@ -245,9 +240,15 @@ int main(int argc, char **argv) {
     case 'V':
       config.verify_client = true;
       break;
-    case 'b':
-      config.padding = strtol(optarg, nullptr, 10);
+    case 'b': {
+      auto n = util::parse_uint(optarg);
+      if (!n) {
+        std::println(stderr, "-b: Bad option value: {}", optarg);
+        exit(EXIT_FAILURE);
+      }
+      config.padding = static_cast<size_t>(*n);
       break;
+    }
     case 'd':
       config.htdocs = optarg;
       break;
@@ -257,26 +258,26 @@ int main(int argc, char **argv) {
     case 'm': {
       // max-concurrent-streams option
       auto n = util::parse_uint(optarg);
-      if (n == -1) {
-        std::cerr << "-m: invalid argument: " << optarg << std::endl;
+      if (!n) {
+        std::println(stderr, "-m: invalid argument: {}", optarg);
         exit(EXIT_FAILURE);
       }
-      config.max_concurrent_streams = n;
+      config.max_concurrent_streams = static_cast<size_t>(*n);
       break;
     }
     case 'n': {
 #ifdef NOTHREADS
-      std::cerr << "-n: WARNING: Threading disabled at build time, "
-                << "no threads created." << std::endl;
-#else
-      char *end;
-      errno = 0;
-      config.num_worker = strtoul(optarg, &end, 10);
-      if (errno == ERANGE || *end != '\0' || config.num_worker == 0) {
-        std::cerr << "-n: Bad option value: " << optarg << std::endl;
+      std::println(
+        stderr,
+        "-n: WARNING: Threading disabled at build time, no threads created.");
+#else  // !defined(NOTHREADS)
+      auto n = util::parse_uint(optarg);
+      if (!n) {
+        std::println(stderr, "-n: Bad option value: {}", optarg);
         exit(EXIT_FAILURE);
       }
-#endif // NOTHREADS
+      config.num_worker = static_cast<size_t>(*n);
+#endif // !defined(NOTHREADS)
       break;
     }
     case 'h':
@@ -287,39 +288,38 @@ int main(int argc, char **argv) {
       break;
     case 'c': {
       auto n = util::parse_uint_with_unit(optarg);
-      if (n == -1) {
-        std::cerr << "-c: Bad option value: " << optarg << std::endl;
+      if (!n) {
+        std::println(stderr, "-c: Bad option value: {}", optarg);
         exit(EXIT_FAILURE);
       }
-      if (n > std::numeric_limits<uint32_t>::max()) {
-        std::cerr << "-c: Value too large.  It should be less than or equal to "
-                  << std::numeric_limits<uint32_t>::max() << std::endl;
+      if (*n > std::numeric_limits<uint32_t>::max()) {
+        std::println(
+          stderr, "-c: Value too large.  It should be less than or equal to {}",
+          std::numeric_limits<uint32_t>::max());
         exit(EXIT_FAILURE);
       }
-      config.header_table_size = n;
+      config.header_table_size = static_cast<int64_t>(*n);
       break;
     }
     case 'p':
       if (parse_push_config(config, optarg) != 0) {
-        std::cerr << "-p: Bad option value: " << optarg << std::endl;
+        std::println(stderr, "-p: Bad option value: {}", optarg);
       }
       break;
     case 'w':
     case 'W': {
-      char *endptr;
-      errno = 0;
-      auto n = strtoul(optarg, &endptr, 10);
-      if (errno != 0 || *endptr != '\0' || n >= 31) {
-        std::cerr << "-" << static_cast<char>(c)
-                  << ": specify the integer in the range [0, 30], inclusive"
-                  << std::endl;
+      auto n = util::parse_uint(optarg);
+      if (!n || *n > 30) {
+        std::println(stderr,
+                     "-{}: specify the integer in the range [0, 30], inclusive",
+                     static_cast<char>(c));
         exit(EXIT_FAILURE);
       }
 
       if (c == 'w') {
-        config.window_bits = n;
+        config.window_bits = static_cast<int>(*n);
       } else {
-        config.connection_window_bits = n;
+        config.connection_window_bits = static_cast<int>(*n);
       }
 
       break;
@@ -339,7 +339,7 @@ int main(int argc, char **argv) {
         break;
       case 3:
         // version
-        print_version(std::cout);
+        print_version();
         exit(EXIT_SUCCESS);
       case 4:
         // dh-param-file
@@ -352,25 +352,25 @@ int main(int argc, char **argv) {
       case 6: {
         // trailer option
         auto header = optarg;
-        auto value = strchr(optarg, ':');
-        if (!value) {
-          std::cerr << "--trailer: invalid header: " << optarg << std::endl;
+        auto name_end = strchr(optarg, ':');
+        if (!name_end) {
+          std::println(stderr, "--trailer: invalid header: {}", optarg);
           exit(EXIT_FAILURE);
         }
-        *value = 0;
-        value++;
+        *name_end = 0;
+        auto value = name_end + 1;
         while (isspace(*value)) {
           value++;
         }
         if (*value == 0) {
           // This could also be a valid case for suppressing a header
           // similar to curl
-          std::cerr << "--trailer: invalid header - value missing: " << optarg
-                    << std::endl;
+          std::println(stderr, "--trailer: invalid header - value missing: {}",
+                       optarg);
           exit(EXIT_FAILURE);
         }
+        util::tolower(header, name_end, header);
         config.trailer.emplace_back(header, value, false);
-        util::inp_strlower(config.trailer.back().name);
         break;
       }
       case 7:
@@ -393,20 +393,35 @@ int main(int argc, char **argv) {
       case 11: {
         // encoder-header-table-size option
         auto n = util::parse_uint_with_unit(optarg);
-        if (n == -1) {
-          std::cerr << "--encoder-header-table-size: Bad option value: "
-                    << optarg << std::endl;
+        if (!n) {
+          std::println(stderr,
+                       "--encoder-header-table-size: Bad option value: {}",
+                       optarg);
           exit(EXIT_FAILURE);
         }
-        if (n > std::numeric_limits<uint32_t>::max()) {
-          std::cerr << "--encoder-header-table-size: Value too large.  It "
-                       "should be less than or equal to "
-                    << std::numeric_limits<uint32_t>::max() << std::endl;
+        if (*n > std::numeric_limits<uint32_t>::max()) {
+          std::println(stderr,
+                       "--encoder-header-table-size: Value too large.  It "
+                       "should be less than or equal to {}",
+                       std::numeric_limits<uint32_t>::max());
           exit(EXIT_FAILURE);
         }
-        config.encoder_header_table_size = n;
+        config.encoder_header_table_size = static_cast<int64_t>(*n);
         break;
       }
+      case 12:
+        // tls option
+        config.ktls = true;
+        break;
+      case 13:
+        // no-rfc7540-pri option
+        std::println(stderr,
+                     "[WARNING]: --no-rfc7540-pri option has been deprecated.");
+        break;
+      case 14:
+        // groups option
+        config.groups = optarg;
+        break;
       }
       break;
     default:
@@ -415,11 +430,19 @@ int main(int argc, char **argv) {
   }
   if (argc - optind < (config.no_tls ? 1 : 3)) {
     print_usage(std::cerr);
-    std::cerr << "Too few arguments" << std::endl;
+    std::println(stderr, "Too few arguments");
     exit(EXIT_FAILURE);
   }
 
-  config.port = strtol(argv[optind++], nullptr, 10);
+  {
+    auto portStr = argv[optind++];
+    auto n = util::parse_uint(portStr);
+    if (!n || *n > std::numeric_limits<uint16_t>::max()) {
+      std::println(stderr, "<PORT>: Bad value: {}", portStr);
+      exit(EXIT_FAILURE);
+    }
+    config.port = static_cast<uint16_t>(*n);
+  }
 
   if (!config.no_tls) {
     config.private_key_file = argv[optind++];
@@ -429,14 +452,10 @@ int main(int argc, char **argv) {
   if (config.daemon) {
     if (config.htdocs.empty()) {
       print_usage(std::cerr);
-      std::cerr << "-d option must be specified when -D is used." << std::endl;
+      std::println(stderr, "-d option must be specified when -D is used.");
       exit(EXIT_FAILURE);
     }
-#ifdef __sgi
-    if (daemon(0, 0, 0, 0) == -1) {
-#else
-    if (util::daemonize(0, 0) == -1) {
-#endif
+    if (!util::daemonize(0, 0)) {
       perror("daemon");
       exit(EXIT_FAILURE);
     }
@@ -445,12 +464,16 @@ int main(int argc, char **argv) {
     config.htdocs = "./";
   }
 
-  if (util::read_mime_types(config.mime_types,
-                            config.mime_types_file.c_str()) != 0) {
+  if (auto maybe_mime_types =
+        util::read_mime_types(config.mime_types_file.c_str());
+      !maybe_mime_types) {
     if (mime_types_file_set_manually) {
-      std::cerr << "--mime-types-file: Could not open mime types file: "
-                << config.mime_types_file << std::endl;
+      std::println(stderr,
+                   "--mime-types-file: Could not open mime types file: {}",
+                   config.mime_types_file);
     }
+  } else {
+    config.mime_types = std::move(*maybe_mime_types);
   }
 
   auto &trailer_names = config.trailer_names;
@@ -464,14 +487,14 @@ int main(int argc, char **argv) {
 
   set_color_output(color || isatty(fileno(stdout)));
 
-  struct sigaction act {};
+  struct sigaction act{};
   act.sa_handler = SIG_IGN;
   sigaction(SIGPIPE, &act, nullptr);
 
   reset_timer();
 
   HttpServer server(&config);
-  if (server.run() != 0) {
+  if (!server.run()) {
     exit(EXIT_FAILURE);
   }
   return 0;

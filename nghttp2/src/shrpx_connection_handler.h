@@ -30,7 +30,7 @@
 #include <sys/types.h>
 #ifdef HAVE_SYS_SOCKET_H
 #  include <sys/socket.h>
-#endif // HAVE_SYS_SOCKET_H
+#endif // defined(HAVE_SYS_SOCKET_H)
 
 #include <mutex>
 #include <memory>
@@ -38,25 +38,34 @@
 #include <random>
 #ifndef NOTHREADS
 #  include <future>
-#endif // NOTHREADS
+#endif // !defined(NOTHREADS)
 
-#include <openssl/ssl.h>
+#ifdef HAVE_LIBBPF
+#  include <bpf/libbpf.h>
+#endif // defined(HAVE_LIBBPF)
+
+#include "ssl_compat.h"
+
+#ifdef NGHTTP2_OPENSSL_IS_WOLFSSL
+#  include <wolfssl/options.h>
+#  include <wolfssl/openssl/ssl.h>
+#else // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+#  include <openssl/ssl.h>
+#endif // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
 
 #include <ev.h>
 
 #ifdef HAVE_NEVERBLEED
 #  include <neverbleed.h>
-#endif // HAVE_NEVERBLEED
+#endif // defined(HAVE_NEVERBLEED)
 
 #include "shrpx_downstream_connection_pool.h"
 #include "shrpx_config.h"
-#include "shrpx_exec.h"
 
 namespace shrpx {
 
 class Http2Session;
 class ConnectBlocker;
-class AcceptHandler;
 class Worker;
 struct WorkerStat;
 struct TicketKeys;
@@ -69,20 +78,6 @@ class CertLookupTree;
 
 } // namespace tls
 
-struct OCSPUpdateContext {
-  // ocsp response buffer
-  std::vector<uint8_t> resp;
-  // Process running fetch-ocsp-response script
-  Process proc;
-  // index to ConnectionHandler::all_ssl_ctx_, which points to next
-  // SSL_CTX to update ocsp response cache.
-  size_t next;
-  ev_child chldev;
-  ev_io rev;
-  // errno encountered while processing response
-  int error;
-};
-
 // SerialEvent is an event sent from Worker thread.
 enum class SerialEventType {
   NONE,
@@ -93,23 +88,48 @@ struct SerialEvent {
   // ctor for event uses DownstreamConfig
   SerialEvent(SerialEventType type,
               const std::shared_ptr<DownstreamConfig> &downstreamconf)
-      : type(type), downstreamconf(downstreamconf) {}
+    : type(type), downstreamconf(downstreamconf) {}
 
   SerialEventType type;
   std::shared_ptr<DownstreamConfig> downstreamconf;
 };
 
+#ifdef ENABLE_HTTP3
+#  ifdef HAVE_LIBBPF
+struct BPFRef {
+  bpf_object *obj;
+  bpf_map *reuseport_array;
+  bpf_map *worker_id_map;
+};
+#  endif // defined(HAVE_LIBBPF)
+
+// QUIC IPC message type.
+enum class QUICIPCType {
+  NONE,
+  // Send forwarded QUIC UDP datagram and its metadata.
+  DGRAM_FORWARD,
+};
+
+// WorkerProcesses which are in graceful shutdown period.
+struct QUICLingeringWorkerProcess {
+  QUICLingeringWorkerProcess(std::vector<WorkerID> worker_ids, int quic_ipc_fd)
+    : worker_ids{std::move(worker_ids)}, quic_ipc_fd{quic_ipc_fd} {}
+
+  std::vector<WorkerID> worker_ids;
+  // Socket to send QUIC IPC message to this worker process.
+  int quic_ipc_fd;
+};
+#endif // defined(ENABLE_HTTP3)
+
 class ConnectionHandler {
 public:
   ConnectionHandler(struct ev_loop *loop, std::mt19937 &gen);
   ~ConnectionHandler();
-  int handle_connection(int fd, sockaddr *addr, int addrlen,
-                        const UpstreamAddr *faddr);
   // Creates Worker object for single threaded configuration.
-  int create_single_worker();
+  std::expected<void, Error> create_single_worker();
   // Creates |num| Worker objects for multi threaded configuration.
   // The |num| must be strictly more than 1.
-  int create_worker_thread(size_t num);
+  std::expected<void, Error> create_worker_thread(size_t num);
   void
   set_ticket_keys_to_worker(const std::shared_ptr<TicketKeys> &ticket_keys);
   void worker_reopen_log_files();
@@ -117,34 +137,13 @@ public:
   const std::shared_ptr<TicketKeys> &get_ticket_keys() const;
   struct ev_loop *get_loop() const;
   Worker *get_single_worker() const;
-  void add_acceptor(std::unique_ptr<AcceptHandler> h);
-  void delete_acceptor();
-  void enable_acceptor();
-  void disable_acceptor();
-  void sleep_acceptor(ev_tstamp t);
-  void accept_pending_connection();
   void graceful_shutdown_worker();
   void set_graceful_shutdown(bool f);
   bool get_graceful_shutdown() const;
   void join_worker();
 
-  // Cancels ocsp update process
-  void cancel_ocsp_update();
-  // Starts ocsp update for certficate |cert_file|.
-  int start_ocsp_update(const char *cert_file);
-  // Reads incoming data from ocsp update process
-  void read_ocsp_chunk();
-  // Handles the completion of one ocsp update
-  void handle_ocsp_complete();
-  // Resets ocsp_;
-  void reset_ocsp();
-  // Proceeds to the next certificate's ocsp update.  If all
-  // certificates' ocsp update has been done, schedule next ocsp
-  // update.
-  void proceed_next_cert_ocsp();
-
   void set_tls_ticket_key_memcached_dispatcher(
-      std::unique_ptr<MemcachedDispatcher> dispatcher);
+    std::unique_ptr<MemcachedDispatcher> dispatcher);
 
   MemcachedDispatcher *get_tls_ticket_key_memcached_dispatcher() const;
   void on_tls_ticket_key_network_error(ev_timer *w);
@@ -159,15 +158,50 @@ public:
   SSL_CTX *get_ssl_ctx(size_t idx) const;
 
   const std::vector<SSL_CTX *> &get_indexed_ssl_ctx(size_t idx) const;
+#ifdef ENABLE_HTTP3
+  const std::vector<SSL_CTX *> &get_quic_indexed_ssl_ctx(size_t idx) const;
+
+  std::expected<void, Error>
+  forward_quic_packet(const UpstreamAddr *faddr, const Address &remote_addr,
+                      const Address &local_addr, const ngtcp2_pkt_info &pi,
+                      const WorkerID &wid, std::span<const uint8_t> data);
+
+  void set_quic_keying_materials(std::unique_ptr<QUICKeyingMaterials> qkms);
+
+  void set_worker_ids(std::vector<WorkerID> worker_ids);
+  std::expected<Worker *, Error> find_worker(const WorkerID &wid) const;
+
+  void set_quic_lingering_worker_processes(
+    const std::vector<QUICLingeringWorkerProcess> &quic_lwps);
+
+  // Return matching QUICLingeringWorkerProcess which has a Worker ID
+  // such that |dcid| starts with it.
+  std::expected<QUICLingeringWorkerProcess *, Error>
+  match_quic_lingering_worker_process_worker_id(const WorkerID &wid);
+
+  std::expected<void, Error> forward_quic_packet_to_lingering_worker_process(
+    QUICLingeringWorkerProcess *quic_lwp, const Address &remote_addr,
+    const Address &local_addr, const ngtcp2_pkt_info &pi,
+    std::span<const uint8_t> data);
+
+  void set_quic_ipc_fd(int fd);
+
+  std::expected<void, Error> quic_ipc_read();
+
+#  ifdef HAVE_LIBBPF
+  std::vector<BPFRef> &get_quic_bpf_refs();
+  void unload_bpf_objects();
+#  endif // defined(HAVE_LIBBPF)
+#endif   // defined(ENABLE_HTTP3)
 
 #ifdef HAVE_NEVERBLEED
   void set_neverbleed(neverbleed_t *nb);
-#endif // HAVE_NEVERBLEED
+#endif // defined(HAVE_NEVERBLEED)
 
   // Send SerialEvent SerialEventType::REPLACE_DOWNSTREAM to this
   // object.
   void send_replace_downstream(
-      const std::shared_ptr<DownstreamConfig> &downstreamconf);
+    const std::shared_ptr<DownstreamConfig> &downstreamconf);
   // Internal function to send |ev| to this object.
   void send_serial_event(SerialEvent ev);
   // Handles SerialEvents received.
@@ -175,8 +209,6 @@ public:
   // Sends WorkerEvent to make them replace downstream.
   void
   worker_replace_downstream(std::shared_ptr<DownstreamConfig> downstreamconf);
-
-  void set_enable_acceptor_on_ocsp_completion(bool f);
 
 private:
   // Stores all SSL_CTX objects.
@@ -187,7 +219,18 @@ private:
   // selection among them are performed by hostname presented by SNI,
   // and signature algorithm presented by client.
   std::vector<std::vector<SSL_CTX *>> indexed_ssl_ctx_;
-  OCSPUpdateContext ocsp_;
+#ifdef ENABLE_HTTP3
+  std::vector<WorkerID> worker_ids_;
+  std::vector<WorkerID> lingering_worker_ids_;
+  int quic_ipc_fd_{-1};
+  std::vector<QUICLingeringWorkerProcess> quic_lingering_worker_processes_;
+#  ifdef HAVE_LIBBPF
+  std::vector<BPFRef> quic_bpf_refs_;
+#  endif // defined(HAVE_LIBBPF)
+  std::unique_ptr<QUICKeyingMaterials> quic_keying_materials_;
+  std::vector<SSL_CTX *> quic_all_ssl_ctx_;
+  std::vector<std::vector<SSL_CTX *>> quic_indexed_ssl_ctx_;
+#endif // defined(ENABLE_HTTP3)
   std::mt19937 &gen_;
   // ev_loop for each worker
   std::vector<struct ev_loop *> worker_loops_;
@@ -203,32 +246,29 @@ private:
   // Otherwise, nullptr and workers_ has instances of Worker instead.
   std::unique_ptr<Worker> single_worker_;
   std::unique_ptr<tls::CertLookupTree> cert_tree_;
+#ifdef ENABLE_HTTP3
+  std::unique_ptr<tls::CertLookupTree> quic_cert_tree_;
+#endif // defined(ENABLE_HTTP3)
   std::unique_ptr<MemcachedDispatcher> tls_ticket_key_memcached_dispatcher_;
   // Current TLS session ticket keys.  Note that TLS connection does
   // not refer to this field directly.  They use TicketKeys object in
   // Worker object.
   std::shared_ptr<TicketKeys> ticket_keys_;
   struct ev_loop *loop_;
-  std::vector<std::unique_ptr<AcceptHandler>> acceptors_;
 #ifdef HAVE_NEVERBLEED
-  neverbleed_t *nb_;
-#endif // HAVE_NEVERBLEED
-  ev_timer disable_acceptor_timer_;
-  ev_timer ocsp_timer_;
+  neverbleed_t *nb_{};
+#endif // defined(HAVE_NEVERBLEED)
   ev_async thread_join_asyncev_;
   ev_async serial_event_asyncev_;
 #ifndef NOTHREADS
   std::future<void> thread_join_fut_;
-#endif // NOTHREADS
-  size_t tls_ticket_key_memcached_get_retry_count_;
-  size_t tls_ticket_key_memcached_fail_count_;
+#endif // defined(NOTHREADS)
+  size_t tls_ticket_key_memcached_get_retry_count_{};
+  size_t tls_ticket_key_memcached_fail_count_{};
   unsigned int worker_round_robin_cnt_;
-  bool graceful_shutdown_;
-  // true if acceptors should be enabled after the initial ocsp update
-  // has finished.
-  bool enable_acceptor_on_ocsp_completion_;
+  bool graceful_shutdown_{};
 };
 
 } // namespace shrpx
 
-#endif // SHRPX_CONNECTION_HANDLER_H
+#endif // !defined(SHRPX_CONNECTION_HANDLER_H)

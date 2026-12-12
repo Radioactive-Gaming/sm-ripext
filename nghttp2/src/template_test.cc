@@ -25,83 +25,105 @@
 #include "template_test.h"
 
 #include <cstring>
-#include <iostream>
-#include <sstream>
-
-#include <CUnit/CUnit.h>
+#ifndef __APPLE__
+#  include <spanstream>
+#endif // !defined(__APPLE__)
 
 #include "template.h"
 
+using namespace std::literals;
+
 namespace nghttp2 {
+
+namespace {
+const MunitTest tests[]{
+  munit_void_test(test_template_immutable_string),
+  munit_void_test(test_template_as_uint8_span),
+  munit_void_test(test_template_as_string_view),
+  munit_void_test(test_template_dlist),
+  munit_test_end(),
+};
+} // namespace
+
+const MunitSuite template_suite{
+  .prefix = "/template",
+  .tests = tests,
+};
 
 void test_template_immutable_string(void) {
   ImmutableString null;
 
-  CU_ASSERT("" == null);
-  CU_ASSERT(0 == null.size());
-  CU_ASSERT(null.empty());
+  assert_eq("", as_string_view(null));
+  assert_string_equal("", null.c_str());
+  assert_eq(0, null.size());
+  assert_true(null.empty());
 
   ImmutableString from_cstr("alpha");
 
-  CU_ASSERT(0 == strcmp("alpha", from_cstr.c_str()));
-  CU_ASSERT(5 == from_cstr.size());
-  CU_ASSERT(!from_cstr.empty());
-  CU_ASSERT("alpha" == from_cstr);
-  CU_ASSERT(from_cstr == "alpha");
-  CU_ASSERT(std::string("alpha") == from_cstr);
-  CU_ASSERT(from_cstr == std::string("alpha"));
+  assert_eq("alpha", as_string_view(from_cstr));
+  assert_string_equal("alpha", from_cstr.c_str());
+  assert_eq(5, from_cstr.size());
+  assert_false(from_cstr.empty());
+  assert_true("alpha" == from_cstr);
+  assert_true(from_cstr == "alpha");
+  assert_true(std::string("alpha") == from_cstr);
+  assert_true(from_cstr == std::string("alpha"));
+
+  ImmutableString from_stdstr("alpha"s);
+
+  assert_eq("alpha", as_string_view(from_stdstr));
 
   // copy constructor
   ImmutableString src("charlie");
   ImmutableString copy = src;
 
-  CU_ASSERT("charlie" == copy);
-  CU_ASSERT(7 == copy.size());
+  assert_eq("charlie", as_string_view(copy));
+  assert_eq(7, copy.size());
 
   // copy assignment
   ImmutableString copy2;
   copy2 = src;
 
-  CU_ASSERT("charlie" == copy2);
-  CU_ASSERT(7 == copy2.size());
+  assert_eq("charlie", as_string_view(copy2));
+  assert_eq(7, copy2.size());
 
   // move constructor
   ImmutableString move = std::move(copy);
 
-  CU_ASSERT("charlie" == move);
-  CU_ASSERT(7 == move.size());
-  CU_ASSERT("" == copy);
-  CU_ASSERT(0 == copy.size());
+  assert_eq("charlie", as_string_view(move));
+  assert_eq(7, move.size());
+  assert_eq("", as_string_view(copy));
+  assert_eq(0, copy.size());
 
   // move assignment
   move = std::move(from_cstr);
 
-  CU_ASSERT("alpha" == move);
-  CU_ASSERT(5 == move.size());
-  CU_ASSERT("" == from_cstr);
-  CU_ASSERT(0 == from_cstr.size());
+  assert_eq("alpha", as_string_view(move));
+  assert_eq(5, move.size());
+  assert_eq("", as_string_view(from_cstr));
+  assert_eq(0, from_cstr.size());
 
   // from string literal
-  auto from_lit = StringRef::from_lit("bravo");
+  auto from_lit = "bravo"_is;
 
-  CU_ASSERT("bravo" == from_lit);
-  CU_ASSERT(5 == from_lit.size());
+  assert_eq("bravo", as_string_view(from_lit));
+  assert_eq(5, from_lit.size());
 
   // equality
   ImmutableString eq("delta");
 
-  CU_ASSERT("delta1" != eq);
-  CU_ASSERT("delt" != eq);
-  CU_ASSERT(eq != "delta1");
-  CU_ASSERT(eq != "delt");
+  assert_true("delta1" != eq);
+  assert_true("delt" != eq);
+  assert_true(eq != "delta1");
+  assert_true(eq != "delt");
 
   // operator[]
   ImmutableString br_op("foxtrot");
 
-  CU_ASSERT('f' == br_op[0]);
-  CU_ASSERT('o' == br_op[1]);
-  CU_ASSERT('t' == br_op[6]);
-  CU_ASSERT('\0' == br_op[7]);
+  assert_eq('f', br_op[0]);
+  assert_eq('o', br_op[1]);
+  assert_eq('t', br_op[6]);
+  assert_eq('\0', br_op[7]);
 
   // operator==(const ImmutableString &, const ImmutableString &)
   {
@@ -109,96 +131,171 @@ void test_template_immutable_string(void) {
     ImmutableString b("foo");
     ImmutableString c("fo");
 
-    CU_ASSERT(a == b);
-    CU_ASSERT(a != c);
-    CU_ASSERT(c != b);
+    assert_true(a == b);
+    assert_true(a != c);
+    assert_true(c != b);
   }
 
+#ifndef __APPLE__
   // operator<<
   {
     ImmutableString a("foo");
-    std::stringstream ss;
+    std::array<char, 256> buf;
+    std::spanstream ss{buf};
     ss << a;
 
-    CU_ASSERT("foo" == ss.str());
+    assert_eq("foo", as_string_view(ss.span()));
   }
+#endif // !defined(__APPLE__)
 
   // operator +=(std::string &, const ImmutableString &)
   {
     std::string a = "alpha";
     a += ImmutableString("bravo");
 
-    CU_ASSERT("alphabravo" == a);
+    assert_eq("alphabravo", a);
   }
 }
 
-void test_template_string_ref(void) {
-  StringRef empty;
+void test_template_as_uint8_span(void) {
+  uint32_t a[2];
 
-  CU_ASSERT("" == empty);
-  CU_ASSERT(0 == empty.size());
+  memcpy(&a, "\xc0\xc1\xc2\xc3\xf0\xf1\xf2\xf3", sizeof(a));
 
-  // from std::string
-  std::string alpha = "alpha";
+  // dynamic extent
+  auto s = as_uint8_span(std::span{a, 2});
 
-  StringRef ref(alpha);
+  assert_eq(sizeof(a), s.size());
+  assert_eq(std::dynamic_extent, s.extent);
+  assert_memory_equal(s.size(), &a, s.data());
 
-  CU_ASSERT("alpha" == ref);
-  CU_ASSERT(ref == "alpha");
-  CU_ASSERT(alpha == ref);
-  CU_ASSERT(ref == alpha);
-  CU_ASSERT(5 == ref.size());
+  // non-dynamic extent
+  auto t = as_uint8_span(std::span<uint32_t, 2>{a, 2});
 
-  // from string literal
-  auto from_lit = StringRef::from_lit("alpha");
+  assert_eq(sizeof(a), t.size());
+  assert_eq(sizeof(a), t.extent);
+  assert_memory_equal(t.size(), &a, t.data());
+}
 
-  CU_ASSERT("alpha" == from_lit);
-  CU_ASSERT(5 == from_lit.size());
-
-  // from ImmutableString
-  auto im = ImmutableString::from_lit("bravo");
-
-  StringRef imref(im);
-
-  CU_ASSERT("bravo" == imref);
-  CU_ASSERT(5 == imref.size());
-
-  // from C-string
-  StringRef cstrref("charlie");
-
-  CU_ASSERT("charlie" == cstrref);
-  CU_ASSERT(7 == cstrref.size());
-
-  // from C-string and its length
-  StringRef cstrnref("delta", 5);
-
-  CU_ASSERT("delta" == cstrnref);
-  CU_ASSERT(5 == cstrnref.size());
-
-  // operator[]
-  StringRef br_op("foxtrot");
-
-  CU_ASSERT('f' == br_op[0]);
-  CU_ASSERT('o' == br_op[1]);
-  CU_ASSERT('t' == br_op[6]);
-  CU_ASSERT('\0' == br_op[7]);
-
-  // operator<<
+void test_template_as_string_view(void) {
   {
-    StringRef a("foo");
-    std::stringstream ss;
-    ss << a;
+    static constexpr auto a = std::to_array<uint8_t>({'a', 'l', 'p', 'h', 'a'});
 
-    CU_ASSERT("foo" == ss.str());
+    assert_eq("alpha"sv, as_string_view(a));
+    assert_eq("alpha"sv,
+              as_string_view(std::ranges::begin(a), std::ranges::end(a)));
+    assert_eq("alp"sv, as_string_view(std::ranges::begin(a), 3));
   }
 
-  // operator +=(std::string &, const StringRef &)
   {
-    std::string a = "alpha";
-    a += StringRef("bravo");
+    static constexpr auto s = ""s;
 
-    CU_ASSERT("alphabravo" == a);
+    assert_eq(""sv, as_string_view(s));
+    assert_eq(""sv, as_string_view(std::ranges::begin(s), std::ranges::end(s)));
   }
+}
+
+struct Foo {
+  Foo(int n) : dlprev{nullptr}, dlnext{nullptr}, n{n} {}
+
+  Foo *dlprev, *dlnext;
+  int n;
+};
+
+void test_template_dlist(void) {
+  std::array<std::unique_ptr<Foo>, 10> arr;
+  int n = 0;
+  for (auto &f : arr) {
+    f = std::make_unique<Foo>(++n);
+  }
+
+  DList<Foo> dl;
+
+  // append
+  n = 0;
+
+  for (auto &f : arr) {
+    ++n;
+    dl.append(f.get());
+
+    assert_eq(static_cast<size_t>(n), dl.size());
+  }
+
+  // iteration
+  n = 0;
+
+  for (auto f = dl.head; f; f = f->dlnext) {
+    ++n;
+
+    assert_eq(n, f->n);
+  }
+
+  // move constructor
+  auto dl_move = std::move(dl);
+
+  assert_eq(0, dl.size());
+  assert_eq(arr.size(), dl_move.size());
+
+  n = 0;
+
+  for (auto f = dl_move.head; f; f = f->dlnext) {
+    ++n;
+
+    assert_eq(n, f->n);
+  }
+
+  // move assignment
+  dl = std::move(dl_move);
+
+  assert_eq(0, dl_move.size());
+  assert_eq(arr.size(), dl.size());
+
+  n = 0;
+
+  for (auto f = dl.head; f; f = f->dlnext) {
+    ++n;
+
+    assert_eq(n, f->n);
+  }
+
+  // remove
+  auto del = std::to_array({1, 2, 10, 6, 8});
+
+  for (size_t i = 0; i < del.size(); ++i) {
+    dl.remove(arr[static_cast<size_t>(del[i] - 1)].get());
+
+    assert_eq(arr.size() - i - 1, dl.size());
+  }
+
+  auto left = std::to_array<int>({3, 4, 5, 7, 9});
+  auto head = dl.head;
+
+  for (size_t i = 0; i < left.size(); ++i, head = head->dlnext) {
+    assert_not_null(head);
+    assert_eq(left[i], head->n);
+  }
+
+  head = dl.tail;
+
+  for (size_t i = left.size(); i > 0; --i, head = head->dlprev) {
+    assert_not_null(head);
+    assert_eq(left[i - 1], head->n);
+  }
+
+  // not empty
+  assert_false(dl.empty());
+
+  // delete elements while iterating list
+  for (auto head = dl.head; head;) {
+    auto next = head->dlnext;
+
+    dl.remove(head);
+
+    head = next;
+  }
+
+  // empty
+  assert_true(dl.empty());
 }
 
 } // namespace nghttp2

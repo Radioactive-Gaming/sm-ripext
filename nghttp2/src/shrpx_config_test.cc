@@ -26,224 +26,232 @@
 
 #ifdef HAVE_UNISTD_H
 #  include <unistd.h>
-#endif // HAVE_UNISTD_H
+#endif // defined(HAVE_UNISTD_H)
 
 #include <cstdlib>
-
-#include <CUnit/CUnit.h>
 
 #include "shrpx_config.h"
 #include "shrpx_log.h"
 
+using namespace std::literals;
+
 namespace shrpx {
+
+namespace {
+const MunitTest tests[]{
+  munit_void_test(test_shrpx_config_parse_header),
+  munit_void_test(test_shrpx_config_parse_log_format),
+  munit_void_test(test_shrpx_config_read_tls_ticket_key_file),
+  munit_void_test(test_shrpx_config_read_tls_ticket_key_file_aes_256),
+  munit_test_end(),
+};
+} // namespace
+
+const MunitSuite config_suite{
+  .prefix = "/config_suite",
+  .tests = tests,
+};
 
 void test_shrpx_config_parse_header(void) {
   BlockAllocator balloc(4096, 4096);
 
-  auto p = parse_header(balloc, StringRef::from_lit("a: b"));
-  CU_ASSERT("a" == p.name);
-  CU_ASSERT("b" == p.value);
+  assert_ok(parse_header(balloc, "a: b"sv).transform([](auto &&p) {
+    assert_eq("a"sv, p.name);
+    assert_eq("b"sv, p.value);
+  }));
 
-  p = parse_header(balloc, StringRef::from_lit("a:  b"));
-  CU_ASSERT("a" == p.name);
-  CU_ASSERT("b" == p.value);
+  assert_ok(parse_header(balloc, "a:  b"sv).transform([](auto &&p) {
+    assert_eq("a"sv, p.name);
+    assert_eq("b"sv, p.value);
+  }));
 
-  p = parse_header(balloc, StringRef::from_lit(":a: b"));
-  CU_ASSERT(p.name.empty());
+  assert_err(Error::INVALID_ARGUMENT, parse_header(balloc, ":a: b"sv));
 
-  p = parse_header(balloc, StringRef::from_lit("a: :b"));
-  CU_ASSERT("a" == p.name);
-  CU_ASSERT(":b" == p.value);
+  assert_ok(parse_header(balloc, "a: :b"sv).transform([](auto &&p) {
+    assert_eq("a"sv, p.name);
+    assert_eq(":b"sv, p.value);
+  }));
 
-  p = parse_header(balloc, StringRef::from_lit(": b"));
-  CU_ASSERT(p.name.empty());
+  assert_err(Error::INVALID_ARGUMENT, parse_header(balloc, ": b"sv));
 
-  p = parse_header(balloc, StringRef::from_lit("alpha: bravo charlie"));
-  CU_ASSERT("alpha" == p.name);
-  CU_ASSERT("bravo charlie" == p.value);
+  assert_ok(
+    parse_header(balloc, "alpha: bravo charlie"sv).transform([](auto &&p) {
+      assert_eq("alpha", p.name);
+      assert_eq("bravo charlie", p.value);
+    }));
 
-  p = parse_header(balloc, StringRef::from_lit("a,: b"));
-  CU_ASSERT(p.name.empty());
-
-  p = parse_header(balloc, StringRef::from_lit("a: b\x0a"));
-  CU_ASSERT(p.name.empty());
+  assert_err(Error::INVALID_ARGUMENT, parse_header(balloc, "a,: b"sv));
+  assert_err(Error::INVALID_ARGUMENT, parse_header(balloc, "a: b\x0a"sv));
 }
 
 void test_shrpx_config_parse_log_format(void) {
   BlockAllocator balloc(4096, 4096);
 
   auto res = parse_log_format(
-      balloc, StringRef::from_lit(
-                  R"($remote_addr - $remote_user [$time_local] )"
-                  R"("$request" $status $body_bytes_sent )"
-                  R"("${http_referer}" $http_host "$http_user_agent")"));
-  CU_ASSERT(16 == res.size());
+    balloc, R"($remote_addr - $remote_user [$time_local] )"
+            R"("$request" $status $body_bytes_sent )"
+            R"("${http_referer}" $http_host "$http_user_agent")"sv);
+  assert_eq(16, res.size());
 
-  CU_ASSERT(LogFragmentType::REMOTE_ADDR == res[0].type);
+  assert_enum_class(LogFragmentType::REMOTE_ADDR, ==, res[0].type);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[1].type);
-  CU_ASSERT(" - $remote_user [" == res[1].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[1].type);
+  assert_eq(" - $remote_user ["sv, res[1].value);
 
-  CU_ASSERT(LogFragmentType::TIME_LOCAL == res[2].type);
+  assert_enum_class(LogFragmentType::TIME_LOCAL, ==, res[2].type);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[3].type);
-  CU_ASSERT("] \"" == res[3].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[3].type);
+  assert_eq("] \""sv, res[3].value);
 
-  CU_ASSERT(LogFragmentType::REQUEST == res[4].type);
+  assert_enum_class(LogFragmentType::REQUEST, ==, res[4].type);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[5].type);
-  CU_ASSERT("\" " == res[5].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[5].type);
+  assert_eq("\" "sv, res[5].value);
 
-  CU_ASSERT(LogFragmentType::STATUS == res[6].type);
+  assert_enum_class(LogFragmentType::STATUS, ==, res[6].type);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[7].type);
-  CU_ASSERT(" " == res[7].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[7].type);
+  assert_eq(" "sv, res[7].value);
 
-  CU_ASSERT(LogFragmentType::BODY_BYTES_SENT == res[8].type);
+  assert_enum_class(LogFragmentType::BODY_BYTES_SENT, ==, res[8].type);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[9].type);
-  CU_ASSERT(" \"" == res[9].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[9].type);
+  assert_eq(" \""sv, res[9].value);
 
-  CU_ASSERT(LogFragmentType::HTTP == res[10].type);
-  CU_ASSERT("referer" == res[10].value);
+  assert_enum_class(LogFragmentType::HTTP, ==, res[10].type);
+  assert_eq("referer"sv, res[10].value);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[11].type);
-  CU_ASSERT("\" " == res[11].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[11].type);
+  assert_eq("\" "sv, res[11].value);
 
-  CU_ASSERT(LogFragmentType::AUTHORITY == res[12].type);
+  assert_enum_class(LogFragmentType::AUTHORITY, ==, res[12].type);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[13].type);
-  CU_ASSERT(" \"" == res[13].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[13].type);
+  assert_eq(" \""sv, res[13].value);
 
-  CU_ASSERT(LogFragmentType::HTTP == res[14].type);
-  CU_ASSERT("user-agent" == res[14].value);
+  assert_enum_class(LogFragmentType::HTTP, ==, res[14].type);
+  assert_eq("user-agent"sv, res[14].value);
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[15].type);
-  CU_ASSERT("\"" == res[15].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[15].type);
+  assert_eq("\""sv, res[15].value);
 
-  res = parse_log_format(balloc, StringRef::from_lit("$"));
+  res = parse_log_format(balloc, "$"sv);
 
-  CU_ASSERT(1 == res.size());
+  assert_eq(1, res.size());
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[0].type);
-  CU_ASSERT("$" == res[0].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[0].type);
+  assert_eq("$"sv, res[0].value);
 
-  res = parse_log_format(balloc, StringRef::from_lit("${"));
+  res = parse_log_format(balloc, "${"sv);
 
-  CU_ASSERT(1 == res.size());
+  assert_eq(1, res.size());
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[0].type);
-  CU_ASSERT("${" == res[0].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[0].type);
+  assert_eq("${"sv, res[0].value);
 
-  res = parse_log_format(balloc, StringRef::from_lit("${a"));
+  res = parse_log_format(balloc, "${a"sv);
 
-  CU_ASSERT(1 == res.size());
+  assert_eq(1, res.size());
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[0].type);
-  CU_ASSERT("${a" == res[0].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[0].type);
+  assert_eq("${a"sv, res[0].value);
 
-  res = parse_log_format(balloc, StringRef::from_lit("${a "));
+  res = parse_log_format(balloc, "${a "sv);
 
-  CU_ASSERT(1 == res.size());
+  assert_eq(1, res.size());
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[0].type);
-  CU_ASSERT("${a " == res[0].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[0].type);
+  assert_eq("${a "sv, res[0].value);
 
-  res = parse_log_format(balloc, StringRef::from_lit("$$remote_addr"));
+  res = parse_log_format(balloc, "$$remote_addr"sv);
 
-  CU_ASSERT(2 == res.size());
+  assert_eq(2, res.size());
 
-  CU_ASSERT(LogFragmentType::LITERAL == res[0].type);
-  CU_ASSERT("$" == res[0].value);
+  assert_enum_class(LogFragmentType::LITERAL, ==, res[0].type);
+  assert_eq("$"sv, res[0].value);
 
-  CU_ASSERT(LogFragmentType::REMOTE_ADDR == res[1].type);
-  CU_ASSERT("" == res[1].value);
+  assert_enum_class(LogFragmentType::REMOTE_ADDR, ==, res[1].type);
+  assert_eq(""sv, res[1].value);
 }
 
 void test_shrpx_config_read_tls_ticket_key_file(void) {
   char file1[] = "/tmp/nghttpx-unittest.XXXXXX";
   auto fd1 = mkstemp(file1);
-  CU_ASSERT(fd1 != -1);
-  CU_ASSERT(48 ==
+  assert_ne(-1, fd1);
+  assert_eq(48,
             write(fd1, "0..............12..............34..............5", 48));
   char file2[] = "/tmp/nghttpx-unittest.XXXXXX";
   auto fd2 = mkstemp(file2);
-  CU_ASSERT(fd2 != -1);
-  CU_ASSERT(48 ==
+  assert_ne(-1, fd2);
+  assert_eq(48,
             write(fd2, "6..............78..............9a..............b", 48));
 
   close(fd1);
   close(fd2);
   auto ticket_keys = read_tls_ticket_key_file(
-      {StringRef{file1}, StringRef{file2}}, EVP_aes_128_cbc(), EVP_sha256());
+    {std::string_view{file1}, std::string_view{file2}},
+    nghttp2::tls::aes_128_cbc(), nghttp2::tls::sha256());
   unlink(file1);
   unlink(file2);
-  CU_ASSERT(ticket_keys.get() != nullptr);
-  CU_ASSERT(2 == ticket_keys->keys.size());
+  assert_not_null(ticket_keys.get());
+  assert_eq(2, ticket_keys->keys.size());
   auto key = &ticket_keys->keys[0];
-  CU_ASSERT(std::equal(std::begin(key->data.name), std::end(key->data.name),
-                       "0..............1"));
-  CU_ASSERT(std::equal(std::begin(key->data.enc_key),
-                       std::begin(key->data.enc_key) + 16, "2..............3"));
-  CU_ASSERT(std::equal(std::begin(key->data.hmac_key),
-                       std::begin(key->data.hmac_key) + 16,
-                       "4..............5"));
-  CU_ASSERT(16 == key->hmac_keylen);
+  assert_eq("0..............1"sv, as_string_view(key->data.name));
+  assert_eq("2..............3"sv,
+            as_string_view(std::span{key->data.enc_key}.first(16)));
+  assert_eq("4..............5"sv,
+            as_string_view(std::span{key->data.hmac_key}.first(16)));
+  assert_eq(16, key->hmac_keylen);
 
   key = &ticket_keys->keys[1];
-  CU_ASSERT(std::equal(std::begin(key->data.name), std::end(key->data.name),
-                       "6..............7"));
-  CU_ASSERT(std::equal(std::begin(key->data.enc_key),
-                       std::begin(key->data.enc_key) + 16, "8..............9"));
-  CU_ASSERT(std::equal(std::begin(key->data.hmac_key),
-                       std::begin(key->data.hmac_key) + 16,
-                       "a..............b"));
-  CU_ASSERT(16 == key->hmac_keylen);
+  assert_eq("6..............7"sv, as_string_view(key->data.name));
+  assert_eq("8..............9"sv,
+            as_string_view(std::span{key->data.enc_key}.first(16)));
+  assert_eq("a..............b"sv,
+            as_string_view(std::span{key->data.hmac_key}.first(16)));
+  assert_eq(16, key->hmac_keylen);
 }
 
 void test_shrpx_config_read_tls_ticket_key_file_aes_256(void) {
   char file1[] = "/tmp/nghttpx-unittest.XXXXXX";
   auto fd1 = mkstemp(file1);
-  CU_ASSERT(fd1 != -1);
-  CU_ASSERT(80 == write(fd1,
-                        "0..............12..............................34..."
-                        "...........................5",
-                        80));
+  assert_ne(-1, fd1);
+  assert_eq(80, write(fd1,
+                      "0..............12..............................34..."
+                      "...........................5",
+                      80));
   char file2[] = "/tmp/nghttpx-unittest.XXXXXX";
   auto fd2 = mkstemp(file2);
-  CU_ASSERT(fd2 != -1);
-  CU_ASSERT(80 == write(fd2,
-                        "6..............78..............................9a..."
-                        "...........................b",
-                        80));
+  assert_ne(-1, fd2);
+  assert_eq(80, write(fd2,
+                      "6..............78..............................9a..."
+                      "...........................b",
+                      80));
 
   close(fd1);
   close(fd2);
   auto ticket_keys = read_tls_ticket_key_file(
-      {StringRef{file1}, StringRef{file2}}, EVP_aes_256_cbc(), EVP_sha256());
+    {std::string_view{file1}, std::string_view{file2}},
+    nghttp2::tls::aes_256_cbc(), nghttp2::tls::sha256());
   unlink(file1);
   unlink(file2);
-  CU_ASSERT(ticket_keys.get() != nullptr);
-  CU_ASSERT(2 == ticket_keys->keys.size());
+  assert_not_null(ticket_keys.get());
+  assert_eq(2, ticket_keys->keys.size());
   auto key = &ticket_keys->keys[0];
-  CU_ASSERT(std::equal(std::begin(key->data.name), std::end(key->data.name),
-                       "0..............1"));
-  CU_ASSERT(std::equal(std::begin(key->data.enc_key),
-                       std::end(key->data.enc_key),
-                       "2..............................3"));
-  CU_ASSERT(std::equal(std::begin(key->data.hmac_key),
-                       std::end(key->data.hmac_key),
-                       "4..............................5"));
+  assert_eq("0..............1"sv, as_string_view(key->data.name));
+  assert_eq("2..............................3"sv,
+            as_string_view(key->data.enc_key));
+  assert_eq("4..............................5"sv,
+            as_string_view(key->data.hmac_key));
+  assert_eq(32, key->hmac_keylen);
 
   key = &ticket_keys->keys[1];
-  CU_ASSERT(std::equal(std::begin(key->data.name), std::end(key->data.name),
-                       "6..............7"));
-  CU_ASSERT(std::equal(std::begin(key->data.enc_key),
-                       std::end(key->data.enc_key),
-                       "8..............................9"));
-  CU_ASSERT(std::equal(std::begin(key->data.hmac_key),
-                       std::end(key->data.hmac_key),
-                       "a..............................b"));
+  assert_eq("6..............7"sv, as_string_view(key->data.name));
+  assert_eq("8..............................9"sv,
+            as_string_view(key->data.enc_key));
+  assert_eq("a..............................b"sv,
+            as_string_view(key->data.hmac_key));
+  assert_eq(32, key->hmac_keylen);
 }
 
 } // namespace shrpx

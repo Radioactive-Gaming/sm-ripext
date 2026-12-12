@@ -25,97 +25,59 @@
 #include "base64_test.h"
 
 #include <cstring>
-#include <iostream>
-
-#include <CUnit/CUnit.h>
 
 #include <nghttp2/nghttp2.h>
 
 #include "base64.h"
 
+using namespace std::literals;
+
 namespace nghttp2 {
 
+namespace {
+const MunitTest tests[]{
+  munit_void_test(test_base64_encode),
+  munit_void_test(test_base64_decode),
+  munit_test_end(),
+};
+} // namespace
+
+const MunitSuite base64_suite{
+  .prefix = "/base64",
+  .tests = tests,
+};
+
 void test_base64_encode(void) {
-  {
-    std::string in = "\xff";
-    auto out = base64::encode(std::begin(in), std::end(in));
-    CU_ASSERT("/w==" == out);
-  }
-  {
-    std::string in = "\xff\xfe";
-    auto out = base64::encode(std::begin(in), std::end(in));
-    CU_ASSERT("//4=" == out);
-  }
-  {
-    std::string in = "\xff\xfe\xfd";
-    auto out = base64::encode(std::begin(in), std::end(in));
-    CU_ASSERT("//79" == out);
-  }
-  {
-    std::string in = "\xff\xfe\xfd\xfc";
-    auto out = base64::encode(std::begin(in), std::end(in));
-    CU_ASSERT("//79/A==" == out);
-  }
+  assert_eq("/w==", base64::encode("\xff"sv));
+  assert_eq("//4=", base64::encode("\xff\xfe"sv));
+  assert_eq("//79", base64::encode("\xff\xfe\xfd"sv));
+  assert_eq("//79/A==", base64::encode("\xff\xfe\xfd\xfc"sv));
 }
 
 void test_base64_decode(void) {
   BlockAllocator balloc(4096, 4096);
-  {
-    std::string in = "/w==";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("\xff" == out);
-    CU_ASSERT("\xff" == base64::decode(balloc, std::begin(in), std::end(in)));
-  }
-  {
-    std::string in = "//4=";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("\xff\xfe" == out);
-    CU_ASSERT("\xff\xfe" ==
-              base64::decode(balloc, std::begin(in), std::end(in)));
-  }
-  {
-    std::string in = "//79";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("\xff\xfe\xfd" == out);
-    CU_ASSERT("\xff\xfe\xfd" ==
-              base64::decode(balloc, std::begin(in), std::end(in)));
-  }
-  {
-    std::string in = "//79/A==";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("\xff\xfe\xfd\xfc" == out);
-    CU_ASSERT("\xff\xfe\xfd\xfc" ==
-              base64::decode(balloc, std::begin(in), std::end(in)));
-  }
-  {
-    // we check the number of valid input must be multiples of 4
-    std::string in = "//79=";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("" == out);
-    CU_ASSERT("" == base64::decode(balloc, std::begin(in), std::end(in)));
-  }
-  {
-    // ending invalid character at the boundary of multiples of 4 is
-    // bad
-    std::string in = "bmdodHRw\n";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("" == out);
-    CU_ASSERT("" == base64::decode(balloc, std::begin(in), std::end(in)));
-  }
-  {
-    // after seeing '=', subsequent input must be also '='.
-    std::string in = "//79/A=A";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("" == out);
-    CU_ASSERT("" == base64::decode(balloc, std::begin(in), std::end(in)));
-  }
-  {
-    // additional '=' at the end is bad
-    std::string in = "//79/A======";
-    auto out = base64::decode(std::begin(in), std::end(in));
-    CU_ASSERT("" == out);
-    CU_ASSERT("" == base64::decode(balloc, std::begin(in), std::end(in)));
-  }
+
+  assert_eq("\xff"sv, as_string_view(base64::decode(balloc, "/w=="sv)));
+  assert_eq("\xff\xfe"sv, as_string_view(base64::decode(balloc, "//4="sv)));
+  assert_eq("\xff\xfe\xfd"sv, as_string_view(base64::decode(balloc, "//79"sv)));
+  assert_eq("\xff\xfe\xfd\xfc"sv,
+            as_string_view(base64::decode(balloc, "//79/A=="sv)));
+
+  // we check the number of valid input must be multiples of 4
+  assert_eq(""sv, as_string_view(base64::decode(balloc, "//79="sv)));
+
+  // ending invalid character at the boundary of multiples of 4 is
+  // bad
+  assert_eq(""sv, as_string_view(base64::decode(balloc, "bmdodHRw\n"sv)));
+
+  // after seeing '=', subsequent input must be also '='.
+  assert_eq(""sv, as_string_view(base64::decode(balloc, "//79/A=A"sv)));
+
+  // additional '=' at the end is bad
+  assert_eq(""sv, as_string_view(base64::decode(balloc, "//79/A======"sv)));
+
+  // Chars with high bit set
+  assert_eq(""sv, as_string_view(base64::decode(balloc, "\xCA\xFE\xCA\xCE"sv)));
 }
 
 } // namespace nghttp2

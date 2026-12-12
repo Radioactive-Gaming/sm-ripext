@@ -24,11 +24,11 @@
  */
 #ifdef HAVE_CONFIG_H
 #  include <config.h>
-#endif // HAVE_CONFIG_H
+#endif // defined(HAVE_CONFIG_H)
 
 #ifdef HAVE_UNISTD_H
 #  include <unistd.h>
-#endif // HAVE_UNISTD_H
+#endif // defined(HAVE_UNISTD_H)
 #include <getopt.h>
 
 #include <cstdio>
@@ -37,14 +37,16 @@
 #include <cerrno>
 #include <cstdlib>
 #include <vector>
-#include <iostream>
+#include <print>
 
 #include <jansson.h>
 
+#define NGHTTP2_NO_SSIZE_T
 #include <nghttp2/nghttp2.h>
 
 #include "template.h"
 #include "comp_helper.h"
+#include "util.h"
 
 namespace nghttp2 {
 
@@ -62,16 +64,16 @@ static size_t output_sum;
 
 static char to_hex_digit(uint8_t n) {
   if (n > 9) {
-    return n - 10 + 'a';
+    return static_cast<char>(n - 10 + 'a');
   }
-  return n + '0';
+  return static_cast<char>(n + '0');
 }
 
 static void to_hex(char *dest, const uint8_t *src, size_t len) {
   size_t i;
   for (i = 0; i < len; ++i) {
     *dest++ = to_hex_digit(src[i] >> 4);
-    *dest++ = to_hex_digit(src[i] & 0xf);
+    *dest++ = to_hex_digit(src[i] & 0xF);
   }
 }
 
@@ -80,11 +82,15 @@ static void output_to_json(nghttp2_hd_deflater *deflater, const uint8_t *buf,
                            const std::vector<nghttp2_nv> &nva, int seq) {
   auto hex = std::vector<char>(buflen * 2);
   auto obj = json_object();
-  auto comp_ratio = inputlen == 0 ? 0.0 : (double)buflen / inputlen * 100;
+  auto comp_ratio = inputlen == 0 ? 0.0
+                                  : static_cast<double>(buflen) /
+                                      static_cast<double>(inputlen) * 100;
 
   json_object_set_new(obj, "seq", json_integer(seq));
-  json_object_set_new(obj, "input_length", json_integer(inputlen));
-  json_object_set_new(obj, "output_length", json_integer(buflen));
+  json_object_set_new(obj, "input_length",
+                      json_integer(static_cast<json_int_t>(inputlen)));
+  json_object_set_new(obj, "output_length",
+                      json_integer(static_cast<json_int_t>(buflen)));
   json_object_set_new(obj, "percentage_of_original_size",
                       json_real(comp_ratio));
 
@@ -97,35 +103,35 @@ static void output_to_json(nghttp2_hd_deflater *deflater, const uint8_t *buf,
   json_object_set_new(obj, "headers", dump_headers(nva.data(), nva.size()));
   if (seq == 0) {
     // We only change the header table size only once at the beginning
-    json_object_set_new(obj, "header_table_size",
-                        json_integer(config.table_size));
+    json_object_set_new(
+      obj, "header_table_size",
+      json_integer(static_cast<json_int_t>(config.table_size)));
   }
   if (config.dump_header_table) {
     json_object_set_new(obj, "header_table",
                         dump_deflate_header_table(deflater));
   }
   json_dumpf(obj, stdout, JSON_PRESERVE_ORDER | JSON_INDENT(2));
-  printf("\n");
+  std::println("");
   json_decref(obj);
 }
 
 static void deflate_hd(nghttp2_hd_deflater *deflater,
                        const std::vector<nghttp2_nv> &nva, size_t inputlen,
                        int seq) {
-  ssize_t rv;
   std::array<uint8_t, 64_k> buf;
 
-  rv = nghttp2_hd_deflate_hd(deflater, buf.data(), buf.size(),
-                             (nghttp2_nv *)nva.data(), nva.size());
+  auto rv = nghttp2_hd_deflate_hd2(deflater, buf.data(), buf.size(),
+                                   (nghttp2_nv *)nva.data(), nva.size());
   if (rv < 0) {
-    fprintf(stderr, "deflate failed with error code %zd at %d\n", rv, seq);
+    std::println(stderr, "deflate failed with error code {} at {}", rv, seq);
     exit(EXIT_FAILURE);
   }
 
   input_sum += inputlen;
-  output_sum += rv;
+  output_sum += as_unsigned(rv);
 
-  output_to_json(deflater, buf.data(), rv, inputlen, nva, seq);
+  output_to_json(deflater, buf.data(), as_unsigned(rv), inputlen, nva, seq);
 }
 
 static int deflate_hd_json(json_t *obj, nghttp2_hd_deflater *deflater,
@@ -134,11 +140,12 @@ static int deflate_hd_json(json_t *obj, nghttp2_hd_deflater *deflater,
 
   auto js = json_object_get(obj, "headers");
   if (js == nullptr) {
-    fprintf(stderr, "'headers' key is missing at %d\n", seq);
+    std::println(stderr, "'headers' key is missing at {}", seq);
     return -1;
   }
   if (!json_is_array(js)) {
-    fprintf(stderr, "The value of 'headers' key must be an array at %d\n", seq);
+    std::println(stderr, "The value of 'headers' key must be an array at {}",
+                 seq);
     return -1;
   }
 
@@ -151,7 +158,7 @@ static int deflate_hd_json(json_t *obj, nghttp2_hd_deflater *deflater,
     json_t *value;
 
     if (!json_is_object(nv_pair) || json_object_size(nv_pair) != 1) {
-      fprintf(stderr, "bad formatted name/value pair object at %d\n", seq);
+      std::println(stderr, "bad formatted name/value pair object at {}", seq);
       return -1;
     }
 
@@ -160,7 +167,7 @@ static int deflate_hd_json(json_t *obj, nghttp2_hd_deflater *deflater,
       nva[i].namelen = strlen(name);
 
       if (!json_is_string(value)) {
-        fprintf(stderr, "value is not string at %d\n", seq);
+        std::println(stderr, "value is not string at {}", seq);
         return -1;
       }
 
@@ -197,19 +204,19 @@ static int perform(void) {
   auto json = json_loadf(stdin, 0, &error);
 
   if (json == nullptr) {
-    fprintf(stderr, "JSON loading failed\n");
+    std::println(stderr, "JSON loading failed");
     exit(EXIT_FAILURE);
   }
 
   auto cases = json_object_get(json, "cases");
 
   if (cases == nullptr) {
-    fprintf(stderr, "Missing 'cases' key in root object\n");
+    std::println(stderr, "Missing 'cases' key in root object");
     exit(EXIT_FAILURE);
   }
 
   if (!json_is_array(cases)) {
-    fprintf(stderr, "'cases' must be JSON array\n");
+    std::println(stderr, "'cases' must be JSON array");
     exit(EXIT_FAILURE);
   }
 
@@ -220,14 +227,15 @@ static int perform(void) {
   for (size_t i = 0; i < len; ++i) {
     auto obj = json_array_get(cases, i);
     if (!json_is_object(obj)) {
-      fprintf(stderr, "Unexpected JSON type at %zu. It should be object.\n", i);
+      std::println(stderr, "Unexpected JSON type at {}. It should be object.",
+                   i);
       continue;
     }
-    if (deflate_hd_json(obj, deflater, i) != 0) {
+    if (deflate_hd_json(obj, deflater, static_cast<int>(i)) != 0) {
       continue;
     }
     if (i + 1 < len) {
-      printf(",\n");
+      std::println(",");
     }
   }
   output_json_footer();
@@ -262,7 +270,7 @@ static int perform_from_http1text(void) {
 
       val = strchr(line + 1, ':');
       if (val == nullptr) {
-        fprintf(stderr, "Bad HTTP/1 header field format at %d.\n", seq);
+        std::println(stderr, "Bad HTTP/1 header field format at {}.", seq);
         exit(EXIT_FAILURE);
       }
       *val = '\0';
@@ -285,7 +293,7 @@ static int perform_from_http1text(void) {
 
     if (!end) {
       if (seq > 0) {
-        printf(",\n");
+        std::println(",");
       }
       deflate_hd(deflater, nva, inputlen, seq);
     }
@@ -305,7 +313,7 @@ static int perform_from_http1text(void) {
 }
 
 static void print_help(void) {
-  std::cout << R"(HPACK HTTP/2 header encoder
+  std::println(R"(HPACK HTTP/2 header encoder
 Usage: deflatehd [OPTIONS] < INPUT
 
 Reads JSON data  or HTTP/1-style header fields from  stdin and outputs
@@ -321,24 +329,24 @@ is a JSON object  and it must have at least  "headers" key.  Its value
 is an array of a JSON object containing exactly one name/value pair.
 
 Example:
-{
+{{
   "context": "request",
   "cases":
   [
-    {
+    {{
       "headers": [
-        { ":method": "GET" },
-        { ":path": "/" }
+        {{ ":method": "GET" }},
+        {{ ":path": "/" }}
       ]
-    },
-    {
+    }},
+    {{
       "headers": [
-        { ":method": "POST" },
-        { ":path": "/" }
+        {{ ":method": "POST" }},
+        {{ ":path": "/" }}
       ]
-    }
+    }}
   ]
-}
+}}
 
 With  -t option,  the program  can accept  more familiar  HTTP/1 style
 header field  block.  Each header  set must  be followed by  one empty
@@ -369,20 +377,17 @@ OPTIONS:
                       buffer.
                       Default: 4096
     -d, --dump-header-table
-                      Output dynamic header table.)"
-            << std::endl;
+                      Output dynamic header table.)");
 }
 
 constexpr static struct option long_options[] = {
-    {"http1text", no_argument, nullptr, 't'},
-    {"table-size", required_argument, nullptr, 's'},
-    {"deflate-table-size", required_argument, nullptr, 'S'},
-    {"dump-header-table", no_argument, nullptr, 'd'},
-    {nullptr, 0, nullptr, 0}};
+  {"http1text", no_argument, nullptr, 't'},
+  {"table-size", required_argument, nullptr, 's'},
+  {"deflate-table-size", required_argument, nullptr, 'S'},
+  {"dump-header-table", no_argument, nullptr, 'd'},
+  {nullptr, 0, nullptr, 0}};
 
 int main(int argc, char **argv) {
-  char *end;
-
   config.table_size = 4_k;
   config.deflate_table_size = 4_k;
   config.http1text = 0;
@@ -401,24 +406,26 @@ int main(int argc, char **argv) {
       // --http1text
       config.http1text = 1;
       break;
-    case 's':
+    case 's': {
       // --table-size
-      errno = 0;
-      config.table_size = strtoul(optarg, &end, 10);
-      if (errno == ERANGE || *end != '\0') {
-        fprintf(stderr, "-s: Bad option value\n");
+      auto n = util::parse_uint(optarg);
+      if (!n) {
+        std::println(stderr, "-s: Bad option value");
         exit(EXIT_FAILURE);
       }
+      config.table_size = static_cast<size_t>(*n);
       break;
-    case 'S':
+    }
+    case 'S': {
       // --deflate-table-size
-      errno = 0;
-      config.deflate_table_size = strtoul(optarg, &end, 10);
-      if (errno == ERANGE || *end != '\0') {
-        fprintf(stderr, "-S: Bad option value\n");
+      auto n = util::parse_uint(optarg);
+      if (!n) {
+        std::println(stderr, "-S: Bad option value");
         exit(EXIT_FAILURE);
       }
+      config.deflate_table_size = static_cast<size_t>(*n);
       break;
+    }
     case 'd':
       // --dump-header-table
       config.dump_header_table = 1;
@@ -435,10 +442,12 @@ int main(int argc, char **argv) {
     perform();
   }
 
-  auto comp_ratio = input_sum == 0 ? 0.0 : (double)output_sum / input_sum;
+  auto comp_ratio = input_sum == 0 ? 0.0
+                                   : static_cast<double>(output_sum) /
+                                       static_cast<double>(input_sum);
 
-  fprintf(stderr, "Overall: input=%zu output=%zu ratio=%.02f\n", input_sum,
-          output_sum, comp_ratio);
+  std::println(stderr, "Overall: input={} output={} ratio={:.2f}", input_sum,
+               output_sum, comp_ratio);
   return 0;
 }
 

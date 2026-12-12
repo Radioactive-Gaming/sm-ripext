@@ -24,31 +24,45 @@
  */
 #include "shrpx_router_test.h"
 
-#include <CUnit/CUnit.h>
-
 #include "shrpx_router.h"
+
+using namespace std::literals;
 
 namespace shrpx {
 
+namespace {
+const MunitTest tests[]{
+  munit_void_test(test_shrpx_router_match),
+  munit_void_test(test_shrpx_router_match_wildcard),
+  munit_void_test(test_shrpx_router_match_prefix),
+  munit_test_end(),
+};
+} // namespace
+
+const MunitSuite router_suite{
+  .prefix = "/router",
+  .tests = tests,
+};
+
 struct Pattern {
-  StringRef pattern;
+  std::string_view pattern;
   size_t idx;
   bool wildcard;
 };
 
 void test_shrpx_router_match(void) {
-  auto patterns = std::vector<Pattern>{
-      {StringRef::from_lit("nghttp2.org/"), 0},
-      {StringRef::from_lit("nghttp2.org/alpha"), 1},
-      {StringRef::from_lit("nghttp2.org/alpha/"), 2},
-      {StringRef::from_lit("nghttp2.org/alpha/bravo/"), 3},
-      {StringRef::from_lit("www.nghttp2.org/alpha/"), 4},
-      {StringRef::from_lit("/alpha"), 5},
-      {StringRef::from_lit("example.com/alpha/"), 6},
-      {StringRef::from_lit("nghttp2.org/alpha/bravo2/"), 7},
-      {StringRef::from_lit("www2.nghttp2.org/alpha/"), 8},
-      {StringRef::from_lit("www2.nghttp2.org/alpha2/"), 9},
-  };
+  static constexpr auto patterns = std::to_array<Pattern>({
+    {"nghttp2.org/"sv, 0},
+    {"nghttp2.org/alpha"sv, 1},
+    {"nghttp2.org/alpha/"sv, 2},
+    {"nghttp2.org/alpha/bravo/"sv, 3},
+    {"www.nghttp2.org/alpha/"sv, 4},
+    {"/alpha"sv, 5},
+    {"example.com/alpha/"sv, 6},
+    {"nghttp2.org/alpha/bravo2/"sv, 7},
+    {"www2.nghttp2.org/alpha/"sv, 8},
+    {"www2.nghttp2.org/alpha2/"sv, 9},
+  });
 
   Router router;
 
@@ -56,58 +70,30 @@ void test_shrpx_router_match(void) {
     router.add_route(p.pattern, p.idx);
   }
 
-  ssize_t idx;
-
-  idx = router.match(StringRef::from_lit("nghttp2.org"),
-                     StringRef::from_lit("/"));
-
-  CU_ASSERT(0 == idx);
-
-  idx = router.match(StringRef::from_lit("nghttp2.org"),
-                     StringRef::from_lit("/alpha"));
-
-  CU_ASSERT(1 == idx);
-
-  idx = router.match(StringRef::from_lit("nghttp2.org"),
-                     StringRef::from_lit("/alpha/"));
-
-  CU_ASSERT(2 == idx);
-
-  idx = router.match(StringRef::from_lit("nghttp2.org"),
-                     StringRef::from_lit("/alpha/charlie"));
-
-  CU_ASSERT(2 == idx);
-
-  idx = router.match(StringRef::from_lit("nghttp2.org"),
-                     StringRef::from_lit("/alpha/bravo/"));
-
-  CU_ASSERT(3 == idx);
+  assert_ok_eq(0, router.match("nghttp2.org"sv, "/"sv));
+  assert_ok_eq(1, router.match("nghttp2.org"sv, "/alpha"sv));
+  assert_ok_eq(2, router.match("nghttp2.org"sv, "/alpha/"sv));
+  assert_ok_eq(2, router.match("nghttp2.org"sv, "/alpha/charlie"sv));
+  assert_ok_eq(3, router.match("nghttp2.org"sv, "/alpha/bravo/"sv));
 
   // matches pattern when last '/' is missing in path
-  idx = router.match(StringRef::from_lit("nghttp2.org"),
-                     StringRef::from_lit("/alpha/bravo"));
+  assert_ok_eq(3, router.match("nghttp2.org"sv, "/alpha/bravo"sv));
+  assert_ok_eq(8, router.match("www2.nghttp2.org"sv, "/alpha"sv));
+  assert_ok_eq(5, router.match(""sv, "/alpha"sv));
 
-  CU_ASSERT(3 == idx);
-
-  idx = router.match(StringRef::from_lit("www2.nghttp2.org"),
-                     StringRef::from_lit("/alpha"));
-
-  CU_ASSERT(8 == idx);
-
-  idx = router.match(StringRef{}, StringRef::from_lit("/alpha"));
-
-  CU_ASSERT(5 == idx);
+  assert_err(Error::ENTITY_NOT_FOUND, router.match("example.com", "/"sv));
+  assert_err(Error::ENTITY_NOT_FOUND, router.match("www3.nghttp2.org", "/"sv));
 }
 
 void test_shrpx_router_match_wildcard(void) {
-  constexpr auto patterns = std::array<Pattern, 6>{{
-      {StringRef::from_lit("nghttp2.org/"), 0},
-      {StringRef::from_lit("nghttp2.org/"), 1, true},
-      {StringRef::from_lit("nghttp2.org/alpha/"), 2},
-      {StringRef::from_lit("nghttp2.org/alpha/"), 3, true},
-      {StringRef::from_lit("nghttp2.org/bravo"), 4},
-      {StringRef::from_lit("nghttp2.org/bravo"), 5, true},
-  }};
+  constexpr auto patterns = std::to_array<Pattern>({
+    {"nghttp2.org/"sv, 0},
+    {"nghttp2.org/"sv, 1, true},
+    {"nghttp2.org/alpha/"sv, 2},
+    {"nghttp2.org/alpha/"sv, 3, true},
+    {"nghttp2.org/bravo"sv, 4},
+    {"nghttp2.org/bravo"sv, 5, true},
+  });
 
   Router router;
 
@@ -115,41 +101,26 @@ void test_shrpx_router_match_wildcard(void) {
     router.add_route(p.pattern, p.idx, p.wildcard);
   }
 
-  CU_ASSERT(0 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/")));
+  assert_ok_eq(0, router.match("nghttp2.org"sv, "/"sv));
+  assert_ok_eq(1, router.match("nghttp2.org"sv, "/a"sv));
+  assert_ok_eq(1, router.match("nghttp2.org"sv, "/charlie"sv));
+  assert_ok_eq(2, router.match("nghttp2.org"sv, "/alpha"sv));
+  assert_ok_eq(2, router.match("nghttp2.org"sv, "/alpha/"sv));
+  assert_ok_eq(3, router.match("nghttp2.org"sv, "/alpha/b"sv));
+  assert_ok_eq(4, router.match("nghttp2.org"sv, "/bravo"sv));
+  assert_ok_eq(5, router.match("nghttp2.org"sv, "/bravocharlie"sv));
+  assert_ok_eq(5, router.match("nghttp2.org"sv, "/bravo/"sv));
 
-  CU_ASSERT(1 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/a")));
-
-  CU_ASSERT(1 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/charlie")));
-
-  CU_ASSERT(2 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/alpha")));
-
-  CU_ASSERT(2 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/alpha/")));
-
-  CU_ASSERT(3 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/alpha/b")));
-
-  CU_ASSERT(4 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/bravo")));
-
-  CU_ASSERT(5 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/bravocharlie")));
-
-  CU_ASSERT(5 == router.match(StringRef::from_lit("nghttp2.org"),
-                              StringRef::from_lit("/bravo/")));
+  assert_err(Error::ENTITY_NOT_FOUND, router.match("www.nghttp2.org"sv, "/"sv));
 }
 
 void test_shrpx_router_match_prefix(void) {
-  auto patterns = std::vector<Pattern>{
-      {StringRef::from_lit("gro.2ptthgn."), 0},
-      {StringRef::from_lit("gro.2ptthgn.www."), 1},
-      {StringRef::from_lit("gro.2ptthgn.gmi."), 2},
-      {StringRef::from_lit("gro.2ptthgn.gmi.ahpla."), 3},
-  };
+  static constexpr auto patterns = std::to_array<Pattern>({
+    {"gro.2ptthgn."sv, 0},
+    {"gro.2ptthgn.www."sv, 1},
+    {"gro.2ptthgn.gmi."sv, 2},
+    {"gro.2ptthgn.gmi.ahpla."sv, 3},
+  });
 
   Router router;
 
@@ -157,28 +128,36 @@ void test_shrpx_router_match_prefix(void) {
     router.add_route(p.pattern, p.idx);
   }
 
-  ssize_t idx;
-  const RNode *node;
-  size_t nread;
+  const RNode *node = nullptr;
 
-  node = nullptr;
+  assert_ok(router.match_prefix(node, "gro.2ptthgn.gmi.ahpla.ovarb"sv)
+              .transform([&node](auto &&r) {
+                auto [nd, rest] = r;
+                node = nd;
 
-  idx = router.match_prefix(&nread, &node,
-                            StringRef::from_lit("gro.2ptthgn.gmi.ahpla.ovarb"));
+                assert_eq(0, node->index);
+                assert_eq("gmi.ahpla.ovarb"sv, rest);
+              }));
 
-  CU_ASSERT(0 == idx);
-  CU_ASSERT(12 == nread);
+  assert_ok(
+    router.match_prefix(node, "gmi.ahpla.ovarb"sv).transform([&node](auto &&r) {
+      auto [nd, rest] = r;
+      node = nd;
 
-  idx = router.match_prefix(&nread, &node,
-                            StringRef::from_lit("gmi.ahpla.ovarb"));
+      assert_eq(2, node->index);
+      assert_eq("ahpla.ovarb"sv, rest);
+    }));
 
-  CU_ASSERT(2 == idx);
-  CU_ASSERT(4 == nread);
+  assert_ok(
+    router.match_prefix(node, "ahpla.ovarb"sv).transform([&node](auto &&r) {
+      auto [nd, rest] = r;
+      node = nd;
 
-  idx = router.match_prefix(&nread, &node, StringRef::from_lit("ahpla.ovarb"));
+      assert_eq(3, node->index);
+      assert_eq("ovarb"sv, rest);
+    }));
 
-  CU_ASSERT(3 == idx);
-  CU_ASSERT(6 == nread);
+  assert_err(Error::ENTITY_NOT_FOUND, router.match_prefix(node, "c.b.c"sv));
 }
 
 } // namespace shrpx

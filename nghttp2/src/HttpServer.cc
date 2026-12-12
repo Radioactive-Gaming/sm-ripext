@@ -27,33 +27,44 @@
 #include <sys/stat.h>
 #ifdef HAVE_SYS_SOCKET_H
 #  include <sys/socket.h>
-#endif // HAVE_SYS_SOCKET_H
+#endif // defined(HAVE_SYS_SOCKET_H)
 #ifdef HAVE_NETDB_H
 #  include <netdb.h>
-#endif // HAVE_NETDB_H
+#endif // defined(HAVE_NETDB_H)
 #ifdef HAVE_UNISTD_H
 #  include <unistd.h>
-#endif // HAVE_UNISTD_H
+#endif // defined(HAVE_UNISTD_H)
 #ifdef HAVE_FCNTL_H
 #  include <fcntl.h>
-#endif // HAVE_FCNTL_H
+#endif // defined(HAVE_FCNTL_H)
 #ifdef HAVE_NETINET_IN_H
 #  include <netinet/in.h>
-#endif // HAVE_NETINET_IN_H
+#endif // defined(HAVE_NETINET_IN_H)
 #include <netinet/tcp.h>
 #ifdef HAVE_ARPA_INET_H
 #  include <arpa/inet.h>
-#endif // HAVE_ARPA_INET_H
+#endif // defined(HAVE_ARPA_INET_H)
 
 #include <cassert>
-#include <set>
-#include <iostream>
+#include <unordered_set>
 #include <thread>
 #include <mutex>
 #include <deque>
+#include <print>
 
-#include <openssl/err.h>
-#include <openssl/dh.h>
+#include "ssl_compat.h"
+
+#ifdef NGHTTP2_OPENSSL_IS_WOLFSSL
+#  include <wolfssl/options.h>
+#  include <wolfssl/openssl/err.h>
+#  include <wolfssl/openssl/dh.h>
+#else // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
+#  include <openssl/err.h>
+#  include <openssl/dh.h>
+#  if OPENSSL_3_0_0_API
+#    include <openssl/decoder.h>
+#  endif // OPENSSL_3_0_0_API
+#endif   // !defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
 
 #include <zlib.h>
 
@@ -65,16 +76,15 @@
 
 #ifndef O_BINARY
 #  define O_BINARY (0)
-#endif // O_BINARY
+#endif // !defined(O_BINARY)
+
+using namespace std::chrono_literals;
+using namespace std::string_literals;
 
 namespace nghttp2 {
 
-namespace {
-// TODO could be constexpr
-constexpr auto DEFAULT_HTML = StringRef::from_lit("index.html");
-constexpr auto NGHTTPD_SERVER =
-    StringRef::from_lit("nghttpd nghttp2/" NGHTTP2_VERSION);
-} // namespace
+constexpr auto DEFAULT_HTML = "index.html"sv;
+constexpr auto NGHTTPD_SERVER = "nghttpd nghttp2/" NGHTTP2_VERSION ""sv;
 
 namespace {
 void delete_handler(Http2Handler *handler) {
@@ -84,37 +94,13 @@ void delete_handler(Http2Handler *handler) {
 } // namespace
 
 namespace {
-void print_session_id(int64_t id) { std::cout << "[id=" << id << "] "; }
+void print_session_id(int64_t id) { std::print("[id={}] ", id); }
 } // namespace
-
-Config::Config()
-    : mime_types_file("/etc/mime.types"),
-      stream_read_timeout(1_min),
-      stream_write_timeout(1_min),
-      data_ptr(nullptr),
-      padding(0),
-      num_worker(1),
-      max_concurrent_streams(100),
-      header_table_size(-1),
-      encoder_header_table_size(-1),
-      window_bits(-1),
-      connection_window_bits(-1),
-      port(0),
-      verbose(false),
-      daemon(false),
-      verify_client(false),
-      no_tls(false),
-      error_gzip(false),
-      early_response(false),
-      hexdump(false),
-      echo_upload(false),
-      no_content_length(false) {}
 
 Config::~Config() {}
 
 namespace {
 void stream_timeout_cb(struct ev_loop *loop, ev_timer *w, int revents) {
-  int rv;
   auto stream = static_cast<Stream *>(w->data);
   auto hd = stream->handler;
   auto config = hd->get_config();
@@ -125,13 +111,11 @@ void stream_timeout_cb(struct ev_loop *loop, ev_timer *w, int revents) {
   if (config->verbose) {
     print_session_id(hd->session_id());
     print_timer();
-    std::cout << " timeout stream_id=" << stream->stream_id << std::endl;
+    std::println(" timeout stream_id={}", stream->stream_id);
   }
 
-  hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
-
-  rv = hd->on_write();
-  if (rv == -1) {
+  if (!hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR) ||
+      !hd->on_write()) {
     delete_handler(hd);
   }
 }
@@ -178,30 +162,26 @@ namespace {
 void fill_callback(nghttp2_session_callbacks *callbacks, const Config *config);
 } // namespace
 
-namespace {
 constexpr ev_tstamp RELEASE_FD_TIMEOUT = 2.;
-} // namespace
 
 namespace {
 void release_fd_cb(struct ev_loop *loop, ev_timer *w, int revents);
 } // namespace
 
-namespace {
-constexpr ev_tstamp FILE_ENTRY_MAX_AGE = 10.;
-} // namespace
+constexpr auto FILE_ENTRY_MAX_AGE = 10s;
 
-namespace {
 constexpr size_t FILE_ENTRY_EVICT_THRES = 2048;
-} // namespace
 
 namespace {
-bool need_validation_file_entry(const FileEntry *ent, ev_tstamp now) {
+bool need_validation_file_entry(const FileEntry *ent,
+                                std::chrono::steady_clock::time_point now) {
   return ent->last_valid + FILE_ENTRY_MAX_AGE < now;
 }
 } // namespace
 
 namespace {
-bool validate_file_entry(FileEntry *ent, ev_tstamp now) {
+bool validate_file_entry(FileEntry *ent,
+                         std::chrono::steady_clock::time_point now) {
   struct stat stbuf;
   int rv;
 
@@ -227,15 +207,14 @@ class Sessions {
 public:
   Sessions(HttpServer *sv, struct ev_loop *loop, const Config *config,
            SSL_CTX *ssl_ctx)
-      : sv_(sv),
-        loop_(loop),
-        config_(config),
-        ssl_ctx_(ssl_ctx),
-        callbacks_(nullptr),
-        option_(nullptr),
-        next_session_id_(1),
-        tstamp_cached_(ev_now(loop)),
-        cached_date_(util::http_date(tstamp_cached_)) {
+    : sv_(sv),
+      loop_(loop),
+      config_(config),
+      ssl_ctx_(ssl_ctx),
+      tstamp_cached_(ev_now(loop)),
+      cached_date_(
+        util::format_http_date(std::chrono::system_clock::from_time_t(
+          static_cast<time_t>(tstamp_cached_)))) {
     nghttp2_session_callbacks_new(&callbacks_);
 
     fill_callback(callbacks_, config_);
@@ -244,7 +223,7 @@ public:
 
     if (config_->encoder_header_table_size != -1) {
       nghttp2_option_set_max_deflate_dynamic_table_size(
-          option_, config_->encoder_header_table_size);
+        option_, as_unsigned(config_->encoder_header_table_size));
     }
 
     ev_timer_init(&release_fd_timer_, release_fd_cb, 0., RELEASE_FD_TIMEOUT);
@@ -269,20 +248,18 @@ public:
   SSL *ssl_session_new(int fd) {
     SSL *ssl = SSL_new(ssl_ctx_);
     if (!ssl) {
-      std::cerr << "SSL_new() failed" << std::endl;
+      std::println(stderr, "SSL_new() failed");
       return nullptr;
     }
     if (SSL_set_fd(ssl, fd) == 0) {
-      std::cerr << "SSL_set_fd() failed" << std::endl;
+      std::println(stderr, "SSL_set_fd() failed");
       SSL_free(ssl);
       return nullptr;
     }
     return ssl;
   }
   const Config *get_config() const { return config_; }
-  struct ev_loop *get_loop() const {
-    return loop_;
-  }
+  struct ev_loop *get_loop() const { return loop_; }
   int64_t get_next_session_id() {
     auto session_id = next_session_id_;
     if (next_session_id_ == std::numeric_limits<int64_t>::max()) {
@@ -305,15 +282,17 @@ public:
       }
     }
     auto handler =
-        std::make_unique<Http2Handler>(this, fd, ssl, get_next_session_id());
-    if (!ssl) {
-      if (handler->connection_made() != 0) {
-        return;
-      }
+      std::make_unique<Http2Handler>(this, fd, ssl, get_next_session_id());
+    if (!ssl && !handler->connection_made()) {
+      return;
     }
     add_handler(handler.release());
   }
-  void update_cached_date() { cached_date_ = util::http_date(tstamp_cached_); }
+  void update_cached_date() {
+    cached_date_ =
+      util::format_http_date(std::chrono::system_clock::from_time_t(
+        static_cast<time_t>(tstamp_cached_)));
+  }
   const std::string &get_cached_date() {
     auto t = ev_now(loop_);
     if (t != tstamp_cached_) {
@@ -328,7 +307,7 @@ public:
       return nullptr;
     }
 
-    auto now = ev_now(loop_);
+    auto now = std::chrono::steady_clock::now();
 
     for (auto it = range.first; it != range.second;) {
       auto &ent = (*it).second;
@@ -357,13 +336,7 @@ public:
     return nullptr;
   }
   FileEntry *cache_fd(const std::string &path, const FileEntry &ent) {
-#ifdef HAVE_STD_MAP_EMPLACE
     auto rv = fd_cache_.emplace(path, std::make_unique<FileEntry>(ent));
-#else  // !HAVE_STD_MAP_EMPLACE
-    // for gcc-4.7
-    auto rv = fd_cache_.insert(
-        std::make_pair(path, std::make_unique<FileEntry>(ent)));
-#endif // !HAVE_STD_MAP_EMPLACE
     auto &res = (*rv).second;
     res->it = rv;
     fd_cache_lru_.append(res.get());
@@ -394,7 +367,8 @@ public:
     // cache.  The timer will be started when there is no handler.
   }
   void release_unused_fd() {
-    for (auto i = std::begin(fd_cache_); i != std::end(fd_cache_);) {
+    for (auto i = std::ranges::begin(fd_cache_);
+         i != std::ranges::end(fd_cache_);) {
       auto &ent = (*i).second;
       if (ent->usecount != 0) {
         ++i;
@@ -410,18 +384,18 @@ public:
   bool handlers_empty() const { return handlers_.empty(); }
 
 private:
-  std::set<Http2Handler *> handlers_;
+  std::unordered_set<Http2Handler *> handlers_;
   // cache for file descriptors to read file.
-  std::multimap<std::string, std::unique_ptr<FileEntry>> fd_cache_;
+  std::unordered_multimap<std::string, std::unique_ptr<FileEntry>> fd_cache_;
   DList<FileEntry> fd_cache_lru_;
   HttpServer *sv_;
   struct ev_loop *loop_;
   const Config *config_;
   SSL_CTX *ssl_ctx_;
-  nghttp2_session_callbacks *callbacks_;
-  nghttp2_option *option_;
+  nghttp2_session_callbacks *callbacks_{};
+  nghttp2_option *option_{};
   ev_timer release_fd_timer_;
-  int64_t next_session_id_;
+  int64_t next_session_id_{1};
   ev_tstamp tstamp_cached_;
   std::string cached_date_;
 };
@@ -441,15 +415,7 @@ void release_fd_cb(struct ev_loop *loop, ev_timer *w, int revents) {
 } // namespace
 
 Stream::Stream(Http2Handler *handler, int32_t stream_id)
-    : balloc(1024, 1024),
-      header{},
-      handler(handler),
-      file_ent(nullptr),
-      body_length(0),
-      body_offset(0),
-      header_buffer_size(0),
-      stream_id(stream_id),
-      echo_upload(false) {
+  : handler(handler), stream_id(stream_id) {
   auto config = handler->get_config();
   ev_timer_init(&rtimer, stream_timeout_cb, 0., config->stream_read_timeout);
   ev_timer_init(&wtimer, stream_timeout_cb, 0., config->stream_write_timeout);
@@ -482,18 +448,16 @@ void on_session_closed(Http2Handler *hd, int64_t session_id) {
   if (hd->get_config()->verbose) {
     print_session_id(session_id);
     print_timer();
-    std::cout << " closed" << std::endl;
+    std::println(" closed");
   }
 }
 } // namespace
 
 namespace {
 void settings_timeout_cb(struct ev_loop *loop, ev_timer *w, int revents) {
-  int rv;
   auto hd = static_cast<Http2Handler *>(w->data);
   hd->terminate_session(NGHTTP2_SETTINGS_TIMEOUT);
-  rv = hd->on_write();
-  if (rv == -1) {
+  if (!hd->on_write()) {
     delete_handler(hd);
   }
 }
@@ -501,11 +465,9 @@ void settings_timeout_cb(struct ev_loop *loop, ev_timer *w, int revents) {
 
 namespace {
 void readcb(struct ev_loop *loop, ev_io *w, int revents) {
-  int rv;
   auto handler = static_cast<Http2Handler *>(w->data);
 
-  rv = handler->on_read();
-  if (rv == -1) {
+  if (!handler->on_read()) {
     delete_handler(handler);
   }
 }
@@ -513,11 +475,9 @@ void readcb(struct ev_loop *loop, ev_io *w, int revents) {
 
 namespace {
 void writecb(struct ev_loop *loop, ev_io *w, int revents) {
-  int rv;
   auto handler = static_cast<Http2Handler *>(w->data);
 
-  rv = handler->on_write();
-  if (rv == -1) {
+  if (!handler->on_write()) {
     delete_handler(handler);
   }
 }
@@ -525,13 +485,7 @@ void writecb(struct ev_loop *loop, ev_io *w, int revents) {
 
 Http2Handler::Http2Handler(Sessions *sessions, int fd, SSL *ssl,
                            int64_t session_id)
-    : session_id_(session_id),
-      session_(nullptr),
-      sessions_(sessions),
-      ssl_(ssl),
-      data_pending_(nullptr),
-      data_pendinglen_(0),
-      fd_(fd) {
+  : session_id_(session_id), sessions_(sessions), ssl_(ssl), fd_(fd) {
   ev_timer_init(&settings_timerev_, settings_timeout_cb, 10., 0.);
   ev_io_init(&wev_, writecb, fd, EV_WRITE);
   ev_io_init(&rev_, readcb, fd, EV_READ);
@@ -574,9 +528,7 @@ Http2Handler::~Http2Handler() {
 
 void Http2Handler::remove_self() { sessions_->remove_handler(this); }
 
-struct ev_loop *Http2Handler::get_loop() const {
-  return sessions_->get_loop();
-}
+struct ev_loop *Http2Handler::get_loop() const { return sessions_->get_loop(); }
 
 Http2Handler::WriteBuf *Http2Handler::get_wb() { return &wb_; }
 
@@ -584,44 +536,40 @@ void Http2Handler::start_settings_timer() {
   ev_timer_start(sessions_->get_loop(), &settings_timerev_);
 }
 
-int Http2Handler::fill_wb() {
-  if (data_pending_) {
-    auto n = std::min(wb_.wleft(), data_pendinglen_);
-    wb_.write(data_pending_, n);
-    if (n < data_pendinglen_) {
-      data_pending_ += n;
-      data_pendinglen_ -= n;
-      return 0;
+std::expected<void, Error> Http2Handler::fill_wb() {
+  if (!data_pending_.empty()) {
+    auto n = wb_.write(data_pending_);
+    if (n < data_pending_.size()) {
+      data_pending_ = data_pending_.subspan(n);
+      return {};
     }
 
-    data_pending_ = nullptr;
-    data_pendinglen_ = 0;
+    data_pending_ = {};
   }
 
   for (;;) {
     const uint8_t *data;
-    auto datalen = nghttp2_session_mem_send(session_, &data);
+    auto datalen = nghttp2_session_mem_send2(session_, &data);
 
     if (datalen < 0) {
-      std::cerr << "nghttp2_session_mem_send() returned error: "
-                << nghttp2_strerror(datalen) << std::endl;
-      return -1;
+      std::println(stderr, "nghttp2_session_mem_send2() returned error: {}",
+                   nghttp2_strerror(static_cast<int>(datalen)));
+      return std::unexpected{Error::HTTP2};
     }
     if (datalen == 0) {
       break;
     }
-    auto n = wb_.write(data, datalen);
-    if (n < static_cast<decltype(n)>(datalen)) {
-      data_pending_ = data + n;
-      data_pendinglen_ = datalen - n;
+    auto chunk = std::span{data, as_unsigned(datalen)};
+    auto n = wb_.write(chunk);
+    if (n < chunk.size()) {
+      data_pending_ = chunk.subspan(n);
       break;
     }
   }
-  return 0;
+  return {};
 }
 
-int Http2Handler::read_clear() {
-  int rv;
+std::expected<void, Error> Http2Handler::read_clear() {
   std::array<uint8_t, 8_k> buf;
 
   ssize_t nread;
@@ -631,29 +579,30 @@ int Http2Handler::read_clear() {
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
       return write_(*this);
     }
-    return -1;
+    return std::unexpected{Error::SYSCALL};
   }
   if (nread == 0) {
-    return -1;
+    return std::unexpected{Error::RECV_EOF};
   }
 
   if (get_config()->hexdump) {
-    util::hexdump(stdout, buf.data(), nread);
+    (void)util::hexdump(stdout, buf.data(), as_unsigned(nread));
   }
 
-  rv = nghttp2_session_mem_recv(session_, buf.data(), nread);
-  if (rv < 0) {
-    if (rv != NGHTTP2_ERR_BAD_CLIENT_MAGIC) {
-      std::cerr << "nghttp2_session_mem_recv() returned error: "
-                << nghttp2_strerror(rv) << std::endl;
+  auto nrecv =
+    nghttp2_session_mem_recv2(session_, buf.data(), as_unsigned(nread));
+  if (nrecv < 0) {
+    if (nrecv != NGHTTP2_ERR_BAD_CLIENT_MAGIC) {
+      std::println(stderr, "nghttp2_session_mem_recv2() returned error: {}",
+                   nghttp2_strerror(static_cast<int>(nrecv)));
     }
-    return -1;
+    return std::unexpected{Error::HTTP2};
   }
 
   return write_(*this);
 }
 
-int Http2Handler::write_clear() {
+std::expected<void, Error> Http2Handler::write_clear() {
   auto loop = sessions_->get_loop();
   for (;;) {
     if (wb_.rleft() > 0) {
@@ -664,16 +613,16 @@ int Http2Handler::write_clear() {
       if (nwrite == -1) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
           ev_io_start(loop, &wev_);
-          return 0;
+          return {};
         }
-        return -1;
+        return std::unexpected{Error::SYSCALL};
       }
-      wb_.drain(nwrite);
+      wb_.drain(as_unsigned(nwrite));
       continue;
     }
     wb_.reset();
-    if (fill_wb() != 0) {
-      return -1;
+    if (auto rv = fill_wb(); !rv) {
+      return rv;
     }
     if (wb_.rleft() == 0) {
       break;
@@ -688,13 +637,13 @@ int Http2Handler::write_clear() {
 
   if (nghttp2_session_want_read(session_) == 0 &&
       nghttp2_session_want_write(session_) == 0 && wb_.rleft() == 0) {
-    return -1;
+    return std::unexpected{Error::DONE};
   }
 
-  return 0;
+  return {};
 }
 
-int Http2Handler::tls_handshake() {
+std::expected<void, Error> Http2Handler::tls_handshake() {
   ev_io_stop(sessions_->get_loop(), &wev_);
 
   ERR_clear_error();
@@ -705,106 +654,110 @@ int Http2Handler::tls_handshake() {
     auto err = SSL_get_error(ssl_, rv);
     switch (err) {
     case SSL_ERROR_WANT_READ:
-      return 0;
+      return {};
     case SSL_ERROR_WANT_WRITE:
       ev_io_start(sessions_->get_loop(), &wev_);
-      return 0;
+      return {};
     default:
-      return -1;
+      return std::unexpected{Error::CRYPTO};
     }
   }
 
   if (sessions_->get_config()->verbose) {
-    std::cerr << "SSL/TLS handshake completed" << std::endl;
+    std::println(stderr, "SSL/TLS handshake completed");
   }
 
-  if (verify_npn_result() != 0) {
-    return -1;
+  if (auto rv = verify_alpn_result(); !rv) {
+    return rv;
   }
 
   read_ = &Http2Handler::read_tls;
   write_ = &Http2Handler::write_tls;
 
-  if (connection_made() != 0) {
-    return -1;
+  if (auto rv = connection_made(); !rv) {
+    return rv;
   }
 
   if (sessions_->get_config()->verbose) {
     if (SSL_session_reused(ssl_)) {
-      std::cerr << "SSL/TLS session reused" << std::endl;
+      std::println(stderr, "SSL/TLS session reused");
     }
   }
 
-  return 0;
+  return {};
 }
 
-int Http2Handler::read_tls() {
+std::expected<void, Error> Http2Handler::read_tls() {
   std::array<uint8_t, 8_k> buf;
 
   ERR_clear_error();
 
-  auto rv = SSL_read(ssl_, buf.data(), buf.size());
+  for (;;) {
+    auto rv = SSL_read(ssl_, buf.data(), buf.size());
 
-  if (rv <= 0) {
-    auto err = SSL_get_error(ssl_, rv);
-    switch (err) {
-    case SSL_ERROR_WANT_READ:
-      return write_(*this);
-    case SSL_ERROR_WANT_WRITE:
-      // renegotiation started
-      return -1;
-    default:
-      return -1;
+    if (rv <= 0) {
+      auto err = SSL_get_error(ssl_, rv);
+      switch (err) {
+      case SSL_ERROR_WANT_READ:
+        return write_(*this);
+      case SSL_ERROR_WANT_WRITE:
+        // renegotiation started
+      default:
+        return std::unexpected{Error::CRYPTO};
+      }
     }
-  }
 
-  auto nread = rv;
+    auto nread = static_cast<size_t>(rv);
 
-  if (get_config()->hexdump) {
-    util::hexdump(stdout, buf.data(), nread);
-  }
-
-  rv = nghttp2_session_mem_recv(session_, buf.data(), nread);
-  if (rv < 0) {
-    if (rv != NGHTTP2_ERR_BAD_CLIENT_MAGIC) {
-      std::cerr << "nghttp2_session_mem_recv() returned error: "
-                << nghttp2_strerror(rv) << std::endl;
+    if (get_config()->hexdump) {
+      (void)util::hexdump(stdout, buf.data(), nread);
     }
-    return -1;
+
+    auto nrecv = nghttp2_session_mem_recv2(session_, buf.data(), nread);
+    if (nrecv < 0) {
+      if (nrecv != NGHTTP2_ERR_BAD_CLIENT_MAGIC) {
+        std::println(stderr, "nghttp2_session_mem_recv2() returned error: {}",
+                     nghttp2_strerror(static_cast<int>(nrecv)));
+      }
+      return std::unexpected{Error::HTTP2};
+    }
+
+    if (SSL_pending(ssl_) == 0) {
+      break;
+    }
   }
 
   return write_(*this);
 }
 
-int Http2Handler::write_tls() {
+std::expected<void, Error> Http2Handler::write_tls() {
   auto loop = sessions_->get_loop();
 
   ERR_clear_error();
 
   for (;;) {
     if (wb_.rleft() > 0) {
-      auto rv = SSL_write(ssl_, wb_.pos, wb_.rleft());
+      auto nwrite = SSL_write(ssl_, wb_.pos, static_cast<int>(wb_.rleft()));
 
-      if (rv <= 0) {
-        auto err = SSL_get_error(ssl_, rv);
+      if (nwrite <= 0) {
+        auto err = SSL_get_error(ssl_, nwrite);
         switch (err) {
-        case SSL_ERROR_WANT_READ:
-          // renegotiation started
-          return -1;
         case SSL_ERROR_WANT_WRITE:
           ev_io_start(sessions_->get_loop(), &wev_);
-          return 0;
+          return {};
+        case SSL_ERROR_WANT_READ:
+          // renegotiation started
         default:
-          return -1;
+          return std::unexpected{Error::CRYPTO};
         }
       }
 
-      wb_.drain(rv);
+      wb_.drain(static_cast<size_t>(nwrite));
       continue;
     }
     wb_.reset();
-    if (fill_wb() != 0) {
-      return -1;
+    if (auto rv = fill_wb(); !rv) {
+      return rv;
     }
     if (wb_.rleft() == 0) {
       break;
@@ -819,36 +772,39 @@ int Http2Handler::write_tls() {
 
   if (nghttp2_session_want_read(session_) == 0 &&
       nghttp2_session_want_write(session_) == 0 && wb_.rleft() == 0) {
-    return -1;
+    return std::unexpected{Error::DONE};
   }
 
-  return 0;
+  return {};
 }
 
-int Http2Handler::on_read() { return read_(*this); }
+std::expected<void, Error> Http2Handler::on_read() { return read_(*this); }
 
-int Http2Handler::on_write() { return write_(*this); }
+std::expected<void, Error> Http2Handler::on_write() { return write_(*this); }
 
-int Http2Handler::connection_made() {
+std::expected<void, Error> Http2Handler::connection_made() {
   int r;
 
   r = nghttp2_session_server_new2(&session_, sessions_->get_callbacks(), this,
                                   sessions_->get_option());
 
   if (r != 0) {
-    return r;
+    return std::unexpected{Error::HTTP2};
   }
 
   auto config = sessions_->get_config();
   std::array<nghttp2_settings_entry, 4> entry;
-  size_t niv = 1;
+  size_t niv = 2;
 
   entry[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
-  entry[0].value = config->max_concurrent_streams;
+  entry[0].value = static_cast<uint32_t>(config->max_concurrent_streams);
+
+  entry[1].settings_id = NGHTTP2_SETTINGS_NO_RFC7540_PRIORITIES;
+  entry[1].value = 1;
 
   if (config->header_table_size >= 0) {
     entry[niv].settings_id = NGHTTP2_SETTINGS_HEADER_TABLE_SIZE;
-    entry[niv].value = config->header_table_size;
+    entry[niv].value = static_cast<uint32_t>(config->header_table_size);
     ++niv;
   }
 
@@ -860,15 +816,15 @@ int Http2Handler::connection_made() {
 
   r = nghttp2_submit_settings(session_, NGHTTP2_FLAG_NONE, entry.data(), niv);
   if (r != 0) {
-    return r;
+    return std::unexpected{Error::HTTP2};
   }
 
   if (config->connection_window_bits != -1) {
     r = nghttp2_session_set_local_window_size(
-        session_, NGHTTP2_FLAG_NONE, 0,
-        (1 << config->connection_window_bits) - 1);
+      session_, NGHTTP2_FLAG_NONE, 0,
+      (1 << config->connection_window_bits) - 1);
     if (r != 0) {
-      return r;
+      return std::unexpected{Error::HTTP2};
     }
   }
 
@@ -879,165 +835,187 @@ int Http2Handler::connection_made() {
   return on_write();
 }
 
-int Http2Handler::verify_npn_result() {
+std::expected<void, Error> Http2Handler::verify_alpn_result() {
   const unsigned char *next_proto = nullptr;
   unsigned int next_proto_len;
-  // Check the negotiated protocol in NPN or ALPN
-#ifndef OPENSSL_NO_NEXTPROTONEG
-  SSL_get0_next_proto_negotiated(ssl_, &next_proto, &next_proto_len);
-#endif // !OPENSSL_NO_NEXTPROTONEG
-  for (int i = 0; i < 2; ++i) {
-    if (next_proto) {
-      auto proto = StringRef{next_proto, next_proto_len};
-      if (sessions_->get_config()->verbose) {
-        std::cout << "The negotiated protocol: " << proto << std::endl;
-      }
-      if (util::check_h2_is_selected(proto)) {
-        return 0;
-      }
-      break;
-    } else {
-#if OPENSSL_VERSION_NUMBER >= 0x10002000L
-      SSL_get0_alpn_selected(ssl_, &next_proto, &next_proto_len);
-#else  // OPENSSL_VERSION_NUMBER < 0x10002000L
-      break;
-#endif // OPENSSL_VERSION_NUMBER < 0x10002000L
+  // Check the negotiated protocol in ALPN
+  SSL_get0_alpn_selected(ssl_, &next_proto, &next_proto_len);
+  if (next_proto) {
+    auto proto = as_string_view(next_proto, next_proto_len);
+    if (sessions_->get_config()->verbose) {
+      std::println("The negotiated protocol: {}", proto);
+    }
+    if (util::check_h2_is_selected(proto)) {
+      return {};
     }
   }
   if (sessions_->get_config()->verbose) {
-    std::cerr << "Client did not advertise HTTP/2 protocol."
-              << " (nghttp2 expects " << NGHTTP2_PROTO_VERSION_ID << ")"
-              << std::endl;
+    std::println(stderr, "Client did not advertise HTTP/2 protocol. (nghttp2 "
+                         "expects " NGHTTP2_PROTO_VERSION_ID ")");
   }
-  return -1;
+  return std::unexpected{Error::ALPN};
 }
 
-int Http2Handler::submit_file_response(const StringRef &status, Stream *stream,
-                                       time_t last_modified, off_t file_length,
-                                       const std::string *content_type,
-                                       nghttp2_data_provider *data_prd) {
+std::expected<void, Error>
+Http2Handler::submit_file_response(std::string_view status, Stream *stream,
+                                   time_t last_modified, off_t file_length,
+                                   const std::string *content_type,
+                                   nghttp2_data_provider2 *data_prd) {
   std::string last_modified_str;
-  auto nva = make_array(http2::make_nv_ls_nocopy(":status", status),
-                        http2::make_nv_ls_nocopy("server", NGHTTPD_SERVER),
-                        http2::make_nv_ll("cache-control", "max-age=3600"),
-                        http2::make_nv_ls("date", sessions_->get_cached_date()),
-                        http2::make_nv_ll("", ""), http2::make_nv_ll("", ""),
-                        http2::make_nv_ll("", ""), http2::make_nv_ll("", ""));
+  auto nva = std::to_array({
+    http2::make_field(":status"sv, status),
+    http2::make_field("server"sv, NGHTTPD_SERVER),
+    http2::make_field("cache-control"sv, "max-age=3600"sv),
+    http2::make_field_v("date"sv, sessions_->get_cached_date()),
+    {},
+    {},
+    {},
+    {},
+  });
   size_t nvlen = 4;
   if (!get_config()->no_content_length) {
-    nva[nvlen++] = http2::make_nv_ls_nocopy(
-        "content-length",
-        util::make_string_ref_uint(stream->balloc, file_length));
+    nva[nvlen++] = http2::make_field(
+      "content-length"sv,
+      util::make_string_ref_uint(stream->balloc, as_unsigned(file_length)));
   }
   if (last_modified != 0) {
-    last_modified_str = util::http_date(last_modified);
-    nva[nvlen++] = http2::make_nv_ls("last-modified", last_modified_str);
+    last_modified_str = util::format_http_date(
+      std::chrono::system_clock::from_time_t(last_modified));
+    nva[nvlen++] = http2::make_field_v("last-modified"sv, last_modified_str);
   }
   if (content_type) {
-    nva[nvlen++] = http2::make_nv_ls("content-type", *content_type);
+    nva[nvlen++] = http2::make_field_v("content-type"sv, *content_type);
   }
   auto &trailer_names = get_config()->trailer_names;
   if (!trailer_names.empty()) {
-    nva[nvlen++] = http2::make_nv_ls_nocopy("trailer", trailer_names);
+    nva[nvlen++] = http2::make_field("trailer"sv, trailer_names);
   }
-  return nghttp2_submit_response(session_, stream->stream_id, nva.data(), nvlen,
-                                 data_prd);
+  if (nghttp2_submit_response2(session_, stream->stream_id, nva.data(), nvlen,
+                               data_prd) != 0) {
+    return std::unexpected{Error::HTTP2};
+  }
+
+  return {};
 }
 
-int Http2Handler::submit_response(const StringRef &status, int32_t stream_id,
-                                  const HeaderRefs &headers,
-                                  nghttp2_data_provider *data_prd) {
+std::expected<void, Error>
+Http2Handler::submit_response(std::string_view status, int32_t stream_id,
+                              const HeaderRefs &headers,
+                              nghttp2_data_provider2 *data_prd) {
   auto nva = std::vector<nghttp2_nv>();
   nva.reserve(4 + headers.size());
-  nva.push_back(http2::make_nv_ls_nocopy(":status", status));
-  nva.push_back(http2::make_nv_ls_nocopy("server", NGHTTPD_SERVER));
-  nva.push_back(http2::make_nv_ls("date", sessions_->get_cached_date()));
+  nva.push_back(http2::make_field(":status"sv, status));
+  nva.push_back(http2::make_field("server"sv, NGHTTPD_SERVER));
+  nva.push_back(http2::make_field_v("date"sv, sessions_->get_cached_date()));
 
   if (data_prd) {
     auto &trailer_names = get_config()->trailer_names;
     if (!trailer_names.empty()) {
-      nva.push_back(http2::make_nv_ls_nocopy("trailer", trailer_names));
+      nva.push_back(http2::make_field("trailer"sv, trailer_names));
     }
   }
 
   for (auto &nv : headers) {
-    nva.push_back(http2::make_nv_nocopy(nv.name, nv.value, nv.no_index));
+    nva.push_back(
+      http2::make_field(nv.name, nv.value, http2::no_index(nv.no_index)));
   }
-  int r = nghttp2_submit_response(session_, stream_id, nva.data(), nva.size(),
-                                  data_prd);
-  return r;
+  if (nghttp2_submit_response2(session_, stream_id, nva.data(), nva.size(),
+                               data_prd) != 0) {
+    return std::unexpected{Error::HTTP2};
+  }
+
+  return {};
 }
 
-int Http2Handler::submit_response(const StringRef &status, int32_t stream_id,
-                                  nghttp2_data_provider *data_prd) {
-  auto nva = make_array(http2::make_nv_ls_nocopy(":status", status),
-                        http2::make_nv_ls_nocopy("server", NGHTTPD_SERVER),
-                        http2::make_nv_ls("date", sessions_->get_cached_date()),
-                        http2::make_nv_ll("", ""));
+std::expected<void, Error>
+Http2Handler::submit_response(std::string_view status, int32_t stream_id,
+                              nghttp2_data_provider2 *data_prd) {
+  auto nva = std::to_array({
+    http2::make_field(":status"sv, status),
+    http2::make_field("server"sv, NGHTTPD_SERVER),
+    http2::make_field_v("date"sv, sessions_->get_cached_date()),
+    {},
+  });
   size_t nvlen = 3;
 
   if (data_prd) {
     auto &trailer_names = get_config()->trailer_names;
     if (!trailer_names.empty()) {
-      nva[nvlen++] = http2::make_nv_ls_nocopy("trailer", trailer_names);
+      nva[nvlen++] = http2::make_field("trailer"sv, trailer_names);
     }
   }
 
-  return nghttp2_submit_response(session_, stream_id, nva.data(), nvlen,
-                                 data_prd);
+  if (nghttp2_submit_response2(session_, stream_id, nva.data(), nvlen,
+                               data_prd) != 0) {
+    return std::unexpected{Error::HTTP2};
+  }
+
+  return {};
 }
 
-int Http2Handler::submit_non_final_response(const std::string &status,
-                                            int32_t stream_id) {
-  auto nva = make_array(http2::make_nv_ls(":status", status));
-  return nghttp2_submit_headers(session_, NGHTTP2_FLAG_NONE, stream_id, nullptr,
-                                nva.data(), nva.size(), nullptr);
+std::expected<void, Error>
+Http2Handler::submit_non_final_response(const std::string &status,
+                                        int32_t stream_id) {
+  auto nva = std::to_array({http2::make_field_v(":status"sv, status)});
+  if (nghttp2_submit_headers(session_, NGHTTP2_FLAG_NONE, stream_id, nullptr,
+                             nva.data(), nva.size(), nullptr) != 0) {
+    return std::unexpected{Error::HTTP2};
+  }
+
+  return {};
 }
 
-int Http2Handler::submit_push_promise(Stream *stream,
-                                      const StringRef &push_path) {
+std::expected<void, Error>
+Http2Handler::submit_push_promise(Stream *stream, std::string_view push_path) {
   auto authority = stream->header.authority;
 
   if (authority.empty()) {
     authority = stream->header.host;
   }
 
-  auto scheme = get_config()->no_tls ? StringRef::from_lit("http")
-                                     : StringRef::from_lit("https");
+  auto scheme = get_config()->no_tls ? "http"sv : "https"sv;
 
-  auto nva = make_array(http2::make_nv_ll(":method", "GET"),
-                        http2::make_nv_ls_nocopy(":path", push_path),
-                        http2::make_nv_ls_nocopy(":scheme", scheme),
-                        http2::make_nv_ls_nocopy(":authority", authority));
+  auto nva = std::to_array({http2::make_field(":method"sv, "GET"sv),
+                            http2::make_field(":path"sv, push_path),
+                            http2::make_field(":scheme"sv, scheme),
+                            http2::make_field(":authority"sv, authority)});
 
   auto promised_stream_id = nghttp2_submit_push_promise(
-      session_, NGHTTP2_FLAG_END_HEADERS, stream->stream_id, nva.data(),
-      nva.size(), nullptr);
+    session_, NGHTTP2_FLAG_END_HEADERS, stream->stream_id, nva.data(),
+    nva.size(), nullptr);
 
   if (promised_stream_id < 0) {
-    return promised_stream_id;
+    std::println(stderr, "nghttp2_submit_push_promise() returned error: {}",
+                 nghttp2_strerror(promised_stream_id));
+
+    return std::unexpected{Error::HTTP2};
   }
 
   auto promised_stream = std::make_unique<Stream>(this, promised_stream_id);
 
   auto &promised_header = promised_stream->header;
-  promised_header.method = StringRef::from_lit("GET");
+  promised_header.method = "GET"sv;
   promised_header.path = push_path;
   promised_header.scheme = scheme;
   promised_header.authority =
-      make_string_ref(promised_stream->balloc, authority);
+    make_string_ref(promised_stream->balloc, authority);
 
   add_stream(promised_stream_id, std::move(promised_stream));
 
-  return 0;
+  return {};
 }
 
-int Http2Handler::submit_rst_stream(Stream *stream, uint32_t error_code) {
+std::expected<void, Error>
+Http2Handler::submit_rst_stream(Stream *stream, uint32_t error_code) {
   remove_stream_read_timeout(stream);
   remove_stream_write_timeout(stream);
 
-  return nghttp2_submit_rst_stream(session_, NGHTTP2_FLAG_NONE,
-                                   stream->stream_id, error_code);
+  if (nghttp2_submit_rst_stream(session_, NGHTTP2_FLAG_NONE, stream->stream_id,
+                                error_code) != 0) {
+    return std::unexpected{Error::HTTP2};
+  }
+
+  return {};
 }
 
 void Http2Handler::add_stream(int32_t stream_id,
@@ -1051,7 +1029,7 @@ void Http2Handler::remove_stream(int32_t stream_id) {
 
 Stream *Http2Handler::get_stream(int32_t stream_id) {
   auto itr = id2stream_.find(stream_id);
-  if (itr == std::end(id2stream_)) {
+  if (itr == std::ranges::end(id2stream_)) {
     return nullptr;
   } else {
     return (*itr).second.get();
@@ -1074,9 +1052,10 @@ void Http2Handler::terminate_session(uint32_t error_code) {
   nghttp2_session_terminate_session(session_, error_code);
 }
 
-ssize_t file_read_callback(nghttp2_session *session, int32_t stream_id,
-                           uint8_t *buf, size_t length, uint32_t *data_flags,
-                           nghttp2_data_source *source, void *user_data) {
+nghttp2_ssize file_read_callback(nghttp2_session *session, int32_t stream_id,
+                                 uint8_t *buf, size_t length,
+                                 uint32_t *data_flags,
+                                 nghttp2_data_source *source, void *user_data) {
   int rv;
   auto hd = static_cast<Http2Handler *>(user_data);
   auto stream = hd->get_stream(stream_id);
@@ -1094,7 +1073,8 @@ ssize_t file_read_callback(nghttp2_session *session, int32_t stream_id,
       std::vector<nghttp2_nv> nva;
       nva.reserve(config->trailer.size());
       for (auto &kv : config->trailer) {
-        nva.push_back(http2::make_nv(kv.name, kv.value, kv.no_index));
+        nva.push_back(http2::make_field_nv(kv.name, kv.value,
+                                           http2::no_index(kv.no_index)));
       }
       rv = nghttp2_submit_trailer(session, stream_id, nva.data(), nva.size());
       if (rv != 0) {
@@ -1110,7 +1090,9 @@ ssize_t file_read_callback(nghttp2_session *session, int32_t stream_id,
       remove_stream_read_timeout(stream);
       remove_stream_write_timeout(stream);
 
-      hd->submit_rst_stream(stream, NGHTTP2_NO_ERROR);
+      if (!hd->submit_rst_stream(stream, NGHTTP2_NO_ERROR)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
+      }
     }
   }
 
@@ -1118,55 +1100,53 @@ ssize_t file_read_callback(nghttp2_session *session, int32_t stream_id,
 }
 
 namespace {
-void prepare_status_response(Stream *stream, Http2Handler *hd, int status) {
+std::expected<void, Error>
+prepare_status_response(Stream *stream, Http2Handler *hd, int status) {
   auto sessions = hd->get_sessions();
   auto status_page = sessions->get_server()->get_status_page(status);
   auto file_ent = &status_page->file_ent;
 
   // we don't set stream->file_ent since we don't want to expire it.
   stream->body_length = file_ent->length;
-  nghttp2_data_provider data_prd;
+  nghttp2_data_provider2 data_prd;
   data_prd.source.fd = file_ent->fd;
   data_prd.read_callback = file_read_callback;
 
   HeaderRefs headers;
   headers.reserve(2);
-  headers.emplace_back(StringRef::from_lit("content-type"),
-                       StringRef::from_lit("text/html; charset=UTF-8"));
+  headers.emplace_back("content-type"sv, "text/html; charset=UTF-8"sv);
   headers.emplace_back(
-      StringRef::from_lit("content-length"),
-      util::make_string_ref_uint(stream->balloc, file_ent->length));
-  hd->submit_response(StringRef{status_page->status}, stream->stream_id,
-                      headers, &data_prd);
+    "content-length"sv,
+    util::make_string_ref_uint(stream->balloc, as_unsigned(file_ent->length)));
+  return hd->submit_response(status_page->status, stream->stream_id, headers,
+                             &data_prd);
 }
 } // namespace
 
 namespace {
-void prepare_echo_response(Stream *stream, Http2Handler *hd) {
+std::expected<void, Error> prepare_echo_response(Stream *stream,
+                                                 Http2Handler *hd) {
   auto length = lseek(stream->file_ent->fd, 0, SEEK_END);
   if (length == -1) {
-    hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
-    return;
+    return hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
   }
   stream->body_length = length;
   if (lseek(stream->file_ent->fd, 0, SEEK_SET) == -1) {
-    hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
-    return;
+    return hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
   }
-  nghttp2_data_provider data_prd;
+  nghttp2_data_provider2 data_prd;
   data_prd.source.fd = stream->file_ent->fd;
   data_prd.read_callback = file_read_callback;
 
   HeaderRefs headers;
-  headers.emplace_back(StringRef::from_lit("nghttpd-response"),
-                       StringRef::from_lit("echo"));
+  headers.emplace_back("nghttpd-response"sv, "echo"sv);
   if (!hd->get_config()->no_content_length) {
-    headers.emplace_back(StringRef::from_lit("content-length"),
-                         util::make_string_ref_uint(stream->balloc, length));
+    headers.emplace_back(
+      "content-length"sv,
+      util::make_string_ref_uint(stream->balloc, as_unsigned(length)));
   }
 
-  hd->submit_response(StringRef::from_lit("200"), stream->stream_id, headers,
-                      &data_prd);
+  return hd->submit_response("200"sv, stream->stream_id, headers, &data_prd);
 }
 } // namespace
 
@@ -1184,15 +1164,17 @@ bool prepare_upload_temp_store(Stream *stream, Http2Handler *hd) {
   // now.  We will update it when we get whole request body.
   auto path = std::string("echo:") + tempfn;
   stream->file_ent =
-      sessions->cache_fd(path, FileEntry(path, 0, 0, fd, nullptr, 0, true));
+    sessions->cache_fd(path, FileEntry(path, 0, 0, fd, nullptr, {}, true));
   stream->echo_upload = true;
   return true;
 }
 } // namespace
 
 namespace {
-void prepare_redirect_response(Stream *stream, Http2Handler *hd,
-                               const StringRef &path, int status) {
+std::expected<void, Error> prepare_redirect_response(Stream *stream,
+                                                     Http2Handler *hd,
+                                                     std::string_view path,
+                                                     int status) {
   auto scheme = stream->header.scheme;
 
   auto authority = stream->header.authority;
@@ -1200,27 +1182,25 @@ void prepare_redirect_response(Stream *stream, Http2Handler *hd,
     authority = stream->header.host;
   }
 
-  auto location = concat_string_ref(
-      stream->balloc, scheme, StringRef::from_lit("://"), authority, path);
+  auto location =
+    concat_string_ref(stream->balloc, scheme, "://"sv, authority, path);
 
-  auto headers = HeaderRefs{{StringRef::from_lit("location"), location}};
+  auto headers = HeaderRefs{{"location"sv, location}};
 
   auto sessions = hd->get_sessions();
   auto status_page = sessions->get_server()->get_status_page(status);
 
-  hd->submit_response(StringRef{status_page->status}, stream->stream_id,
-                      headers, nullptr);
+  return hd->submit_response(status_page->status, stream->stream_id, headers,
+                             nullptr);
 }
 } // namespace
 
 namespace {
-void prepare_response(Stream *stream, Http2Handler *hd,
-                      bool allow_push = true) {
-  int rv;
+std::expected<void, Error> prepare_response(Stream *stream, Http2Handler *hd,
+                                            bool allow_push = true) {
   auto reqpath = stream->header.path;
   if (reqpath.empty()) {
-    prepare_status_response(stream, hd, 405);
-    return;
+    return prepare_status_response(stream, hd, 405);
   }
 
   auto ims = stream->header.ims;
@@ -1228,55 +1208,51 @@ void prepare_response(Stream *stream, Http2Handler *hd,
   time_t last_mod = 0;
   bool last_mod_found = false;
   if (!ims.empty()) {
-    last_mod_found = true;
-    last_mod = util::parse_http_date(ims);
+    auto maybe_last_mod = util::parse_http_date(ims);
+    if (maybe_last_mod) {
+      last_mod_found = true;
+      last_mod = *maybe_last_mod;
+    }
   }
 
-  StringRef raw_path, raw_query;
-  auto query_pos = std::find(std::begin(reqpath), std::end(reqpath), '?');
-  if (query_pos != std::end(reqpath)) {
+  std::string_view raw_path, raw_query;
+  auto query_pos = std::ranges::find(reqpath, '?');
+  if (query_pos != std::ranges::end(reqpath)) {
     // Do not response to this request to allow clients to test timeouts.
-    if (util::streq_l("nghttpd_do_not_respond_to_req=yes",
-                      StringRef{query_pos, std::end(reqpath)})) {
-      return;
+    if ("nghttpd_do_not_respond_to_req=yes"sv ==
+        std::string_view{query_pos, std::ranges::end(reqpath)}) {
+      return {};
     }
-    raw_path = StringRef{std::begin(reqpath), query_pos};
-    raw_query = StringRef{query_pos, std::end(reqpath)};
+    raw_path = std::string_view{std::ranges::begin(reqpath), query_pos};
+    raw_query = std::string_view{query_pos, std::ranges::end(reqpath)};
   } else {
     raw_path = reqpath;
   }
 
   auto sessions = hd->get_sessions();
 
-  StringRef path;
-  if (std::find(std::begin(raw_path), std::end(raw_path), '%') ==
-      std::end(raw_path)) {
-    path = raw_path;
-  } else {
+  std::string_view path;
+  if (util::contains(raw_path, '%')) {
     path = util::percent_decode(stream->balloc, raw_path);
+  } else {
+    path = raw_path;
   }
 
-  path = http2::path_join(stream->balloc, StringRef{}, StringRef{}, path,
-                          StringRef{});
+  path = http2::path_join(stream->balloc, ""sv, ""sv, path, ""sv);
 
-  if (std::find(std::begin(path), std::end(path), '\\') != std::end(path)) {
+  if (util::contains(path, '\\')) {
     if (stream->file_ent) {
       sessions->release_fd(stream->file_ent);
       stream->file_ent = nullptr;
     }
-    prepare_status_response(stream, hd, 404);
-    return;
+    return prepare_status_response(stream, hd, 404);
   }
 
   if (!hd->get_config()->push.empty()) {
-    auto push_itr = hd->get_config()->push.find(path.str());
-    if (allow_push && push_itr != std::end(hd->get_config()->push)) {
+    auto push_itr = hd->get_config()->push.find(std::string{path});
+    if (allow_push && push_itr != std::ranges::end(hd->get_config()->push)) {
       for (auto &push_path : (*push_itr).second) {
-        rv = hd->submit_push_promise(stream, StringRef{push_path});
-        if (rv != 0) {
-          std::cerr << "nghttp2_submit_push_promise() returned error: "
-                    << nghttp2_strerror(rv) << std::endl;
-        }
+        (void)hd->submit_push_promise(stream, push_path);
       }
     }
   }
@@ -1290,22 +1266,23 @@ void prepare_response(Stream *stream, Http2Handler *hd,
       len += DEFAULT_HTML.size();
     }
 
-    file_path.resize(len);
+    file_path.resize_and_overwrite(
+      len, [hd, path, trailing_slash](auto p, auto len) {
+        auto first = p;
+        auto &htdocs = hd->get_config()->htdocs;
+        p = std::ranges::copy(htdocs, p).out;
+        p = std::ranges::copy(path, p).out;
+        if (trailing_slash) {
+          p = std::ranges::copy(DEFAULT_HTML, p).out;
+        }
 
-    auto p = &file_path[0];
-
-    auto &htdocs = hd->get_config()->htdocs;
-    p = std::copy(std::begin(htdocs), std::end(htdocs), p);
-    p = std::copy(std::begin(path), std::end(path), p);
-    if (trailing_slash) {
-      std::copy(std::begin(DEFAULT_HTML), std::end(DEFAULT_HTML), p);
-    }
+        return std::ranges::distance(first, p);
+      });
   }
 
   if (stream->echo_upload) {
     assert(stream->file_ent);
-    prepare_echo_response(stream, hd);
-    return;
+    return prepare_echo_response(stream, hd);
   }
 
   auto file_ent = sessions->get_cached_fd(file_path);
@@ -1313,29 +1290,23 @@ void prepare_response(Stream *stream, Http2Handler *hd,
   if (file_ent == nullptr) {
     int file = open(file_path.c_str(), O_RDONLY | O_BINARY);
     if (file == -1) {
-      prepare_status_response(stream, hd, 404);
-
-      return;
+      return prepare_status_response(stream, hd, 404);
     }
 
     struct stat buf;
 
     if (fstat(file, &buf) == -1) {
       close(file);
-      prepare_status_response(stream, hd, 404);
-
-      return;
+      return prepare_status_response(stream, hd, 404);
     }
 
     if (buf.st_mode & S_IFDIR) {
       close(file);
 
-      auto reqpath = concat_string_ref(stream->balloc, raw_path,
-                                       StringRef::from_lit("/"), raw_query);
+      auto reqpath =
+        concat_string_ref(stream->balloc, raw_path, "/"sv, raw_query);
 
-      prepare_redirect_response(stream, hd, reqpath, 301);
-
-      return;
+      return prepare_redirect_response(stream, hd, reqpath, 301);
     }
 
     const std::string *content_type = nullptr;
@@ -1348,41 +1319,39 @@ void prepare_response(Stream *stream, Http2Handler *hd,
 
       const auto &mime_types = hd->get_config()->mime_types;
       auto content_type_itr = mime_types.find(ext);
-      if (content_type_itr != std::end(mime_types)) {
+      if (content_type_itr != std::ranges::end(mime_types)) {
         content_type = &(*content_type_itr).second;
       }
     }
 
     file_ent = sessions->cache_fd(
-        file_path, FileEntry(file_path, buf.st_size, buf.st_mtime, file,
-                             content_type, ev_now(sessions->get_loop())));
+      file_path, FileEntry(file_path, buf.st_size, buf.st_mtime, file,
+                           content_type, std::chrono::steady_clock::now()));
   }
 
   stream->file_ent = file_ent;
 
   if (last_mod_found && file_ent->mtime <= last_mod) {
-    hd->submit_response(StringRef::from_lit("304"), stream->stream_id, nullptr);
-
-    return;
+    return hd->submit_response("304"sv, stream->stream_id, nullptr);
   }
 
   auto method = stream->header.method;
-  if (method == StringRef::from_lit("HEAD")) {
-    hd->submit_file_response(StringRef::from_lit("200"), stream,
-                             file_ent->mtime, file_ent->length,
-                             file_ent->content_type, nullptr);
-    return;
+  if (method == "HEAD"sv) {
+    return hd->submit_file_response("200"sv, stream, file_ent->mtime,
+                                    file_ent->length, file_ent->content_type,
+                                    nullptr);
   }
 
   stream->body_length = file_ent->length;
 
-  nghttp2_data_provider data_prd;
+  nghttp2_data_provider2 data_prd;
 
   data_prd.source.fd = file_ent->fd;
   data_prd.read_callback = file_read_callback;
 
-  hd->submit_file_response(StringRef::from_lit("200"), stream, file_ent->mtime,
-                           file_ent->length, file_ent->content_type, &data_prd);
+  return hd->submit_file_response("200"sv, stream, file_ent->mtime,
+                                  file_ent->length, file_ent->content_type,
+                                  &data_prd);
 }
 } // namespace
 
@@ -1410,49 +1379,52 @@ int on_header_callback2(nghttp2_session *session, const nghttp2_frame *frame,
   }
 
   if (stream->header_buffer_size + namebuf.len + valuebuf.len > 64_k) {
-    hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
+    if (!hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR)) {
+      return NGHTTP2_ERR_CALLBACK_FAILURE;
+    }
+
     return 0;
   }
 
   stream->header_buffer_size += namebuf.len + valuebuf.len;
 
-  auto token = http2::lookup_token(namebuf.base, namebuf.len);
+  auto token = http2::lookup_token(as_string_view(namebuf.base, namebuf.len));
 
   auto &header = stream->header;
 
   switch (token) {
   case http2::HD__METHOD:
-    header.method = StringRef{valuebuf.base, valuebuf.len};
+    header.method = as_string_view(valuebuf.base, valuebuf.len);
     header.rcbuf.method = value;
     nghttp2_rcbuf_incref(value);
     break;
   case http2::HD__SCHEME:
-    header.scheme = StringRef{valuebuf.base, valuebuf.len};
+    header.scheme = as_string_view(valuebuf.base, valuebuf.len);
     header.rcbuf.scheme = value;
     nghttp2_rcbuf_incref(value);
     break;
   case http2::HD__AUTHORITY:
-    header.authority = StringRef{valuebuf.base, valuebuf.len};
+    header.authority = as_string_view(valuebuf.base, valuebuf.len);
     header.rcbuf.authority = value;
     nghttp2_rcbuf_incref(value);
     break;
   case http2::HD_HOST:
-    header.host = StringRef{valuebuf.base, valuebuf.len};
+    header.host = as_string_view(valuebuf.base, valuebuf.len);
     header.rcbuf.host = value;
     nghttp2_rcbuf_incref(value);
     break;
   case http2::HD__PATH:
-    header.path = StringRef{valuebuf.base, valuebuf.len};
+    header.path = as_string_view(valuebuf.base, valuebuf.len);
     header.rcbuf.path = value;
     nghttp2_rcbuf_incref(value);
     break;
   case http2::HD_IF_MODIFIED_SINCE:
-    header.ims = StringRef{valuebuf.base, valuebuf.len};
+    header.ims = as_string_view(valuebuf.base, valuebuf.len);
     header.rcbuf.ims = value;
     nghttp2_rcbuf_incref(value);
     break;
   case http2::HD_EXPECT:
-    header.expect = StringRef{valuebuf.base, valuebuf.len};
+    header.expect = as_string_view(valuebuf.base, valuebuf.len);
     header.rcbuf.expect = value;
     nghttp2_rcbuf_incref(value);
     break;
@@ -1500,8 +1472,9 @@ int hd_on_frame_recv_callback(nghttp2_session *session,
 
     if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
       remove_stream_read_timeout(stream);
-      if (stream->echo_upload || !hd->get_config()->early_response) {
-        prepare_response(stream, hd);
+      if ((stream->echo_upload || !hd->get_config()->early_response) &&
+          !prepare_response(stream, hd)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
       }
     } else {
       add_stream_read_timeout(stream);
@@ -1516,30 +1489,34 @@ int hd_on_frame_recv_callback(nghttp2_session *session,
     }
 
     if (frame->headers.cat == NGHTTP2_HCAT_REQUEST) {
-
       auto expect100 = stream->header.expect;
 
-      if (util::strieq_l("100-continue", expect100)) {
-        hd->submit_non_final_response("100", frame->hd.stream_id);
+      if (util::strieq("100-continue"sv, expect100) &&
+          !hd->submit_non_final_response("100", frame->hd.stream_id)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
       }
 
       auto method = stream->header.method;
       if (hd->get_config()->echo_upload &&
-          (method == StringRef::from_lit("POST") ||
-           method == StringRef::from_lit("PUT"))) {
+          (method == "POST"sv || method == "PUT"sv)) {
         if (!prepare_upload_temp_store(stream, hd)) {
-          hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
+          if (!hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR)) {
+            return NGHTTP2_ERR_CALLBACK_FAILURE;
+          }
+
           return 0;
         }
-      } else if (hd->get_config()->early_response) {
-        prepare_response(stream, hd);
+      } else if (hd->get_config()->early_response &&
+                 !prepare_response(stream, hd)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
       }
     }
 
     if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
       remove_stream_read_timeout(stream);
-      if (stream->echo_upload || !hd->get_config()->early_response) {
-        prepare_response(stream, hd);
+      if ((stream->echo_upload || !hd->get_config()->early_response) &&
+          !prepare_response(stream, hd)) {
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
       }
     } else {
       add_stream_read_timeout(stream);
@@ -1581,7 +1558,7 @@ int hd_on_frame_send_callback(nghttp2_session *session,
     if (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) {
       remove_stream_write_timeout(stream);
     } else if (std::min(nghttp2_session_get_stream_remote_window_size(
-                            session, frame->hd.stream_id),
+                          session, frame->hd.stream_id),
                         nghttp2_session_get_remote_window_size(session)) <= 0) {
       // If stream is blocked by flow control, enable write timeout.
       add_stream_read_timeout_if_pending(stream);
@@ -1614,7 +1591,9 @@ int hd_on_frame_send_callback(nghttp2_session *session,
     add_stream_read_timeout_if_pending(stream);
     add_stream_write_timeout(stream);
 
-    prepare_response(promised_stream, hd, /*allow_push */ false);
+    if (!prepare_response(promised_stream, hd, /*allow_push */ false)) {
+      return NGHTTP2_ERR_CALLBACK_FAILURE;
+    }
   }
   }
   return 0;
@@ -1638,10 +1617,10 @@ int send_data_callback(nghttp2_session *session, nghttp2_frame *frame,
 
   auto p = wb->last;
 
-  p = std::copy_n(framehd, 9, p);
+  p = std::ranges::copy_n(framehd, 9, p).out;
 
   if (padlen) {
-    *p++ = padlen - 1;
+    *p++ = static_cast<uint8_t>(padlen - 1);
   }
 
   while (length) {
@@ -1658,12 +1637,12 @@ int send_data_callback(nghttp2_session *session, nghttp2_frame *frame,
     }
 
     stream->body_offset += nread;
-    length -= nread;
+    length -= as_unsigned(nread);
     p += nread;
   }
 
   if (padlen) {
-    std::fill(p, p + padlen - 1, 0);
+    std::ranges::fill(p, p + padlen - 1, 0);
     p += padlen - 1;
   }
 
@@ -1674,11 +1653,12 @@ int send_data_callback(nghttp2_session *session, nghttp2_frame *frame,
 } // namespace
 
 namespace {
-ssize_t select_padding_callback(nghttp2_session *session,
-                                const nghttp2_frame *frame, size_t max_payload,
-                                void *user_data) {
+nghttp2_ssize select_padding_callback(nghttp2_session *session,
+                                      const nghttp2_frame *frame,
+                                      size_t max_payload, void *user_data) {
   auto hd = static_cast<Http2Handler *>(user_data);
-  return std::min(max_payload, frame->hd.length + hd->get_config()->padding);
+  return as_signed(
+    std::min(max_payload, frame->hd.length + hd->get_config()->padding));
 }
 } // namespace
 
@@ -1701,10 +1681,13 @@ int on_data_chunk_recv_callback(nghttp2_session *session, uint8_t flags,
              errno == EINTR)
         ;
       if (n == -1) {
-        hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR);
+        if (!hd->submit_rst_stream(stream, NGHTTP2_INTERNAL_ERROR)) {
+          return NGHTTP2_ERR_CALLBACK_FAILURE;
+        }
+
         return 0;
       }
-      len -= n;
+      len -= as_unsigned(n);
       data += n;
     }
   }
@@ -1734,38 +1717,40 @@ int on_stream_close_callback(nghttp2_session *session, int32_t stream_id,
 namespace {
 void fill_callback(nghttp2_session_callbacks *callbacks, const Config *config) {
   nghttp2_session_callbacks_set_on_stream_close_callback(
-      callbacks, on_stream_close_callback);
+    callbacks, on_stream_close_callback);
 
   nghttp2_session_callbacks_set_on_frame_recv_callback(
-      callbacks, hd_on_frame_recv_callback);
+    callbacks, hd_on_frame_recv_callback);
 
   nghttp2_session_callbacks_set_on_frame_send_callback(
-      callbacks, hd_on_frame_send_callback);
+    callbacks, hd_on_frame_send_callback);
 
   if (config->verbose) {
     nghttp2_session_callbacks_set_on_invalid_frame_recv_callback(
-        callbacks, verbose_on_invalid_frame_recv_callback);
+      callbacks, verbose_on_invalid_frame_recv_callback);
 
     nghttp2_session_callbacks_set_error_callback2(callbacks,
                                                   verbose_error_callback);
   }
 
   nghttp2_session_callbacks_set_on_data_chunk_recv_callback(
-      callbacks, on_data_chunk_recv_callback);
+    callbacks, on_data_chunk_recv_callback);
 
   nghttp2_session_callbacks_set_on_header_callback2(callbacks,
                                                     on_header_callback2);
 
   nghttp2_session_callbacks_set_on_begin_headers_callback(
-      callbacks, on_begin_headers_callback);
+    callbacks, on_begin_headers_callback);
 
   nghttp2_session_callbacks_set_send_data_callback(callbacks,
                                                    send_data_callback);
 
   if (config->padding) {
-    nghttp2_session_callbacks_set_select_padding_callback(
-        callbacks, select_padding_callback);
+    nghttp2_session_callbacks_set_select_padding_callback2(
+      callbacks, select_padding_callback);
   }
+
+  nghttp2_session_callbacks_set_rand_callback(callbacks, util::secure_random);
 }
 } // namespace
 
@@ -1792,7 +1777,7 @@ void worker_acceptcb(struct ev_loop *loop, ev_async *w, int revents) {
     q.swap(worker->q);
   }
 
-  for (auto c : q) {
+  for (const auto &c : q) {
     sessions->accept_connection(c.fd);
   }
 }
@@ -1803,11 +1788,15 @@ void run_worker(Worker *worker) {
   auto loop = worker->sessions->get_loop();
 
   ev_run(loop, 0);
+
+#ifdef NGHTTP2_OPENSSL_IS_WOLFSSL
+  wc_ecc_fp_free();
+#endif // defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
 }
 } // namespace
 
 namespace {
-int get_ev_loop_flags() {
+unsigned int get_ev_loop_flags() {
   if (ev_supported_backends() & ~ev_recommended_backends() & EVBACKEND_KQUEUE) {
     return ev_recommended_backends() | EVBACKEND_KQUEUE;
   }
@@ -1819,18 +1808,18 @@ int get_ev_loop_flags() {
 class AcceptHandler {
 public:
   AcceptHandler(HttpServer *sv, Sessions *sessions, const Config *config)
-      : sessions_(sessions), config_(config), next_worker_(0) {
+    : sessions_(sessions), config_(config), next_worker_(0) {
     if (config_->num_worker == 1) {
       return;
     }
     for (size_t i = 0; i < config_->num_worker; ++i) {
       if (config_->verbose) {
-        std::cerr << "spawning thread #" << i << std::endl;
+        std::println(stderr, "spawning thread #{}", i);
       }
       auto worker = std::make_unique<Worker>();
       auto loop = ev_loop_new(get_ev_loop_flags());
-      worker->sessions = std::make_unique<Sessions>(sv, loop, config_,
-                                                    sessions_->get_ssl_ctx());
+      worker->sessions =
+        std::make_unique<Sessions>(sv, loop, config_, sessions_->get_ssl_ctx());
       ev_async_init(&worker->w, worker_acceptcb);
       worker->w.data = worker.get();
       ev_async_start(loop, &worker->w);
@@ -1878,24 +1867,26 @@ class ListenEventHandler {
 public:
   ListenEventHandler(Sessions *sessions, int fd,
                      std::shared_ptr<AcceptHandler> acceptor)
-      : acceptor_(acceptor), sessions_(sessions), fd_(fd) {
+    : acceptor_(std::move(acceptor)), sessions_(sessions), fd_(fd) {
     ev_io_init(&w_, acceptcb, fd, EV_READ);
     w_.data = this;
     ev_io_start(sessions_->get_loop(), &w_);
   }
   void accept_connection() {
-    for (;;) {
+    constexpr size_t max_num_accept = 10;
+
+    for (size_t i = 0; i < max_num_accept; ++i) {
 #ifdef HAVE_ACCEPT4
       auto fd = accept4(fd_, nullptr, nullptr, SOCK_NONBLOCK);
-#else  // !HAVE_ACCEPT4
+#else  // !defined(HAVE_ACCEPT4)
       auto fd = accept(fd_, nullptr, nullptr);
-#endif // !HAVE_ACCEPT4
+#endif // !defined(HAVE_ACCEPT4)
       if (fd == -1) {
         break;
       }
 #ifndef HAVE_ACCEPT4
       util::make_socket_nonblocking(fd);
-#endif // !HAVE_ACCEPT4
+#endif // !defined(HAVE_ACCEPT4)
       acceptor_->accept_connection(fd);
     }
   }
@@ -1915,7 +1906,7 @@ void acceptcb(struct ev_loop *loop, ev_io *w, int revents) {
 } // namespace
 
 namespace {
-FileEntry make_status_body(int status, uint16_t port) {
+FileEntry make_status_body(uint32_t status, uint16_t port) {
   BlockAllocator balloc(1024, 1024);
 
   auto status_string = http2::stringify_status(balloc, status);
@@ -1941,7 +1932,8 @@ FileEntry make_status_body(int status, uint16_t port) {
   int fd = mkstemp(tempfn);
   if (fd == -1) {
     auto error = errno;
-    std::cerr << "Could not open status response body file: errno=" << error;
+    std::println(stderr, "Could not open status response body file: errno={}",
+                 error);
     assert(0);
   }
   unlink(tempfn);
@@ -1951,12 +1943,13 @@ FileEntry make_status_body(int status, uint16_t port) {
     ;
   if (nwrite == -1) {
     auto error = errno;
-    std::cerr << "Could not write status response body into file: errno="
-              << error;
+    std::println(stderr,
+                 "Could not write status response body into file: errno={}",
+                 error);
     assert(0);
   }
 
-  return FileEntry(util::utos(status), nwrite, 0, fd, nullptr, 0);
+  return FileEntry(util::utos(status), nwrite, 0, fd, nullptr, {});
 }
 } // namespace
 
@@ -1971,25 +1964,13 @@ enum {
 
 HttpServer::HttpServer(const Config *config) : config_(config) {
   status_pages_ = std::vector<StatusPage>{
-      {"200", make_status_body(200, config_->port)},
-      {"301", make_status_body(301, config_->port)},
-      {"400", make_status_body(400, config_->port)},
-      {"404", make_status_body(404, config_->port)},
-      {"405", make_status_body(405, config_->port)},
+    {"200", make_status_body(200, config_->port)},
+    {"301", make_status_body(301, config_->port)},
+    {"400", make_status_body(400, config_->port)},
+    {"404", make_status_body(404, config_->port)},
+    {"405", make_status_body(405, config_->port)},
   };
 }
-
-#ifndef OPENSSL_NO_NEXTPROTONEG
-namespace {
-int next_proto_cb(SSL *s, const unsigned char **data, unsigned int *len,
-                  void *arg) {
-  auto next_proto = static_cast<std::vector<unsigned char> *>(arg);
-  *data = next_proto->data();
-  *len = next_proto->size();
-  return SSL_TLSEXT_ERR_OK;
-}
-} // namespace
-#endif // !OPENSSL_NO_NEXTPROTONEG
 
 namespace {
 int verify_callback(int preverify_ok, X509_STORE_CTX *ctx) {
@@ -2000,8 +1981,9 @@ int verify_callback(int preverify_ok, X509_STORE_CTX *ctx) {
 } // namespace
 
 namespace {
-int start_listen(HttpServer *sv, struct ev_loop *loop, Sessions *sessions,
-                 const Config *config) {
+std::expected<void, Error> start_listen(HttpServer *sv, struct ev_loop *loop,
+                                        Sessions *sessions,
+                                        const Config *config) {
   int r;
   bool ok = false;
   const char *addr = nullptr;
@@ -2009,13 +1991,15 @@ int start_listen(HttpServer *sv, struct ev_loop *loop, Sessions *sessions,
   std::shared_ptr<AcceptHandler> acceptor;
   auto service = util::utos(config->port);
 
-  addrinfo hints{};
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = SOCK_STREAM;
-  hints.ai_flags = AI_PASSIVE;
+  addrinfo hints{
+    .ai_flags = AI_PASSIVE
 #ifdef AI_ADDRCONFIG
-  hints.ai_flags |= AI_ADDRCONFIG;
-#endif // AI_ADDRCONFIG
+                | AI_ADDRCONFIG
+#endif // defined(AI_ADDRCONFIG)
+    ,
+    .ai_family = AF_UNSPEC,
+    .ai_socktype = SOCK_STREAM,
+  };
 
   if (!config->address.empty()) {
     addr = config->address.c_str();
@@ -2024,8 +2008,8 @@ int start_listen(HttpServer *sv, struct ev_loop *loop, Sessions *sessions,
   addrinfo *res, *rp;
   r = getaddrinfo(addr, service.c_str(), &hints, &res);
   if (r != 0) {
-    std::cerr << "getaddrinfo() failed: " << gai_strerror(r) << std::endl;
-    return -1;
+    std::println(stderr, "getaddrinfo() failed: {}", gai_strerror(r));
+    return std::unexpected{Error::LIBC};
   }
 
   for (rp = res; rp; rp = rp->ai_next) {
@@ -2048,7 +2032,7 @@ int start_listen(HttpServer *sv, struct ev_loop *loop, Sessions *sessions,
         continue;
       }
     }
-#endif // IPV6_V6ONLY
+#endif // defined(IPV6_V6ONLY)
     if (bind(fd, rp->ai_addr, rp->ai_addrlen) == 0 && listen(fd, 1000) == 0) {
       if (!acceptor) {
         acceptor = std::make_shared<AcceptHandler>(sv, sessions, config);
@@ -2057,39 +2041,36 @@ int start_listen(HttpServer *sv, struct ev_loop *loop, Sessions *sessions,
 
       if (config->verbose) {
         std::string s = util::numeric_name(rp->ai_addr, rp->ai_addrlen);
-        std::cout << (rp->ai_family == AF_INET ? "IPv4" : "IPv6") << ": listen "
-                  << s << ":" << config->port << std::endl;
+        std::println("{}: listen {}:{}",
+                     rp->ai_family == AF_INET ? "IPv4" : "IPv6", s,
+                     config->port);
       }
       ok = true;
       continue;
     } else {
-      std::cerr << strerror(errno) << std::endl;
+      std::println(stderr, "{}", strerror(errno));
     }
     close(fd);
   }
   freeaddrinfo(res);
 
   if (!ok) {
-    return -1;
+    return std::unexpected{Error::SYSCALL};
   }
-  return 0;
+  return {};
 }
 } // namespace
 
-#if OPENSSL_VERSION_NUMBER >= 0x10002000L
 namespace {
 int alpn_select_proto_cb(SSL *ssl, const unsigned char **out,
                          unsigned char *outlen, const unsigned char *in,
                          unsigned int inlen, void *arg) {
   auto config = static_cast<HttpServer *>(arg)->get_config();
   if (config->verbose) {
-    std::cout << "[ALPN] client offers:" << std::endl;
-  }
-  if (config->verbose) {
+    std::println("[ALPN] client offers:");
+
     for (unsigned int i = 0; i < inlen; i += in[i] + 1) {
-      std::cout << " * ";
-      std::cout.write(reinterpret_cast<const char *>(&in[i + 1]), in[i]);
-      std::cout << std::endl;
+      std::println(" * {}", as_string_view(&in[i + 1], in[i]));
     }
   }
   if (!util::select_h2(out, outlen, in, inlen)) {
@@ -2098,134 +2079,162 @@ int alpn_select_proto_cb(SSL *ssl, const unsigned char **out,
   return SSL_TLSEXT_ERR_OK;
 }
 } // namespace
-#endif // OPENSSL_VERSION_NUMBER >= 0x10002000L
 
-int HttpServer::run() {
+std::expected<void, Error> HttpServer::run() {
   SSL_CTX *ssl_ctx = nullptr;
-  std::vector<unsigned char> next_proto;
 
   if (!config_->no_tls) {
-    ssl_ctx = SSL_CTX_new(SSLv23_server_method());
+    ssl_ctx = SSL_CTX_new(TLS_server_method());
     if (!ssl_ctx) {
-      std::cerr << ERR_error_string(ERR_get_error(), nullptr) << std::endl;
-      return -1;
+      std::println(stderr, "{}", ERR_error_string(ERR_get_error(), nullptr));
+      return std::unexpected{Error::CRYPTO};
     }
 
-    auto ssl_opts = (SSL_OP_ALL & ~SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS) |
-                    SSL_OP_NO_SSLv2 | SSL_OP_NO_SSLv3 | SSL_OP_NO_COMPRESSION |
-                    SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION |
-                    SSL_OP_SINGLE_ECDH_USE | SSL_OP_NO_TICKET |
-                    SSL_OP_CIPHER_SERVER_PREFERENCE;
+    auto ssl_opts = static_cast<nghttp2_ssl_op_type>(
+      (SSL_OP_ALL & ~SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS) | SSL_OP_NO_SSLv2 |
+      SSL_OP_NO_SSLv3 | SSL_OP_NO_COMPRESSION |
+      SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION | SSL_OP_SINGLE_ECDH_USE |
+      SSL_OP_NO_TICKET | SSL_OP_CIPHER_SERVER_PREFERENCE);
+
+#ifdef SSL_OP_ENABLE_KTLS
+    if (config_->ktls) {
+      ssl_opts |= SSL_OP_ENABLE_KTLS;
+    }
+#endif // defined(SSL_OP_ENABLE_KTLS)
 
     SSL_CTX_set_options(ssl_ctx, ssl_opts);
     SSL_CTX_set_mode(ssl_ctx, SSL_MODE_AUTO_RETRY);
     SSL_CTX_set_mode(ssl_ctx, SSL_MODE_RELEASE_BUFFERS);
 
-    if (nghttp2::tls::ssl_ctx_set_proto_versions(
-            ssl_ctx, nghttp2::tls::NGHTTP2_TLS_MIN_VERSION,
-            nghttp2::tls::NGHTTP2_TLS_MAX_VERSION) != 0) {
-      std::cerr << "Could not set TLS versions" << std::endl;
-      return -1;
+    if (auto rv = nghttp2::tls::ssl_ctx_set_proto_versions(
+          ssl_ctx, nghttp2::tls::NGHTTP2_TLS_MIN_VERSION,
+          nghttp2::tls::NGHTTP2_TLS_MAX_VERSION);
+        !rv) {
+      std::println(stderr, "Could not set TLS versions");
+      return rv;
     }
 
-    if (SSL_CTX_set_cipher_list(ssl_ctx, tls::DEFAULT_CIPHER_LIST) == 0) {
-      std::cerr << ERR_error_string(ERR_get_error(), nullptr) << std::endl;
-      return -1;
+    if (SSL_CTX_set_cipher_list(ssl_ctx, tls::DEFAULT_CIPHER_LIST.data()) ==
+        0) {
+      std::println(stderr, "{}", ERR_error_string(ERR_get_error(), nullptr));
+      return std::unexpected{Error::CRYPTO};
     }
+
+#ifdef NGHTTP2_OPENSSL_IS_WOLFSSL
+    if (SSL_CTX_set_ciphersuites(ssl_ctx,
+                                 tls::DEFAULT_TLS13_CIPHER_LIST.data()) == 0) {
+      std::println(stderr, "{}", ERR_error_string(ERR_get_error(), nullptr));
+      return std::unexpected{Error::CRYPTO};
+    }
+#endif // defined(NGHTTP2_OPENSSL_IS_WOLFSSL)
 
     const unsigned char sid_ctx[] = "nghttpd";
     SSL_CTX_set_session_id_context(ssl_ctx, sid_ctx, sizeof(sid_ctx) - 1);
     SSL_CTX_set_session_cache_mode(ssl_ctx, SSL_SESS_CACHE_SERVER);
 
-#ifndef OPENSSL_NO_EC
-
-    // Disabled SSL_CTX_set_ecdh_auto, because computational cost of
-    // chosen curve is much higher than P-256.
-
-    // #if OPENSSL_VERSION_NUMBER >= 0x10002000L
-    //     SSL_CTX_set_ecdh_auto(ssl_ctx, 1);
-    // #else // OPENSSL_VERSION_NUBMER < 0x10002000L
-    // Use P-256, which is sufficiently secure at the time of this
-    // writing.
-    auto ecdh = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
-    if (ecdh == nullptr) {
-      std::cerr << "EC_KEY_new_by_curv_name failed: "
-                << ERR_error_string(ERR_get_error(), nullptr);
-      return -1;
+    if (SSL_CTX_set1_groups_list(ssl_ctx, config_->groups.data()) != 1) {
+      std::println(stderr, "SSL_CTX_set1_groups_list failed: {}",
+                   ERR_error_string(ERR_get_error(), nullptr));
+      return std::unexpected{Error::CRYPTO};
     }
-    SSL_CTX_set_tmp_ecdh(ssl_ctx, ecdh);
-    EC_KEY_free(ecdh);
-    // #endif // OPENSSL_VERSION_NUBMER < 0x10002000L
-
-#endif // OPENSSL_NO_EC
 
     if (!config_->dh_param_file.empty()) {
       // Read DH parameters from file
-      auto bio = BIO_new_file(config_->dh_param_file.c_str(), "r");
+      auto bio = BIO_new_file(config_->dh_param_file.c_str(), "rb");
       if (bio == nullptr) {
-        std::cerr << "BIO_new_file() failed: "
-                  << ERR_error_string(ERR_get_error(), nullptr) << std::endl;
-        return -1;
+        std::println(stderr, "BIO_new_file() failed: {}",
+                     ERR_error_string(ERR_get_error(), nullptr));
+        return std::unexpected{Error::IO};
       }
 
+#if OPENSSL_3_0_0_API
+      EVP_PKEY *dh = nullptr;
+      auto dctx = OSSL_DECODER_CTX_new_for_pkey(
+        &dh, "PEM", nullptr, "DH", OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS,
+        nullptr, nullptr);
+
+      if (!OSSL_DECODER_from_bio(dctx, bio)) {
+        std::println(stderr, "OSSL_DECODER_from_bio() failed: {}",
+                     ERR_error_string(ERR_get_error(), nullptr));
+        return std::unexpected{Error::CRYPTO};
+      }
+
+      if (SSL_CTX_set0_tmp_dh_pkey(ssl_ctx, dh) != 1) {
+        std::println(stderr, "SSL_CTX_set0_tmp_dh_pkey failed: {}",
+                     ERR_error_string(ERR_get_error(), nullptr));
+        return std::unexpected{Error::CRYPTO};
+      }
+#else  // !OPENSSL_3_0_0_API
       auto dh = PEM_read_bio_DHparams(bio, nullptr, nullptr, nullptr);
 
       if (dh == nullptr) {
-        std::cerr << "PEM_read_bio_DHparams() failed: "
-                  << ERR_error_string(ERR_get_error(), nullptr) << std::endl;
-        return -1;
+        std::println(stderr, "PEM_read_bio_DHparams() failed: {}",
+                     ERR_error_string(ERR_get_error(), nullptr));
+        return std::unexpected{Error::CRYPTO};
       }
 
       SSL_CTX_set_tmp_dh(ssl_ctx, dh);
       DH_free(dh);
+#endif // !OPENSSL_3_0_0_API
       BIO_free(bio);
     }
 
     if (SSL_CTX_use_PrivateKey_file(ssl_ctx, config_->private_key_file.c_str(),
                                     SSL_FILETYPE_PEM) != 1) {
-      std::cerr << "SSL_CTX_use_PrivateKey_file failed." << std::endl;
-      return -1;
+      std::println(stderr, "SSL_CTX_use_PrivateKey_file failed.");
+      return std::unexpected{Error::CRYPTO};
     }
     if (SSL_CTX_use_certificate_chain_file(ssl_ctx,
                                            config_->cert_file.c_str()) != 1) {
-      std::cerr << "SSL_CTX_use_certificate_file failed." << std::endl;
-      return -1;
+      std::println(stderr, "SSL_CTX_use_certificate_file failed.");
+      return std::unexpected{Error::CRYPTO};
     }
     if (SSL_CTX_check_private_key(ssl_ctx) != 1) {
-      std::cerr << "SSL_CTX_check_private_key failed." << std::endl;
-      return -1;
+      std::println(stderr, "SSL_CTX_check_private_key failed.");
+      return std::unexpected{Error::CRYPTO};
     }
     if (config_->verify_client) {
       SSL_CTX_set_verify(ssl_ctx,
                          SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE |
-                             SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                           SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
                          verify_callback);
     }
 
-    next_proto = util::get_default_alpn();
-
-#ifndef OPENSSL_NO_NEXTPROTONEG
-    SSL_CTX_set_next_protos_advertised_cb(ssl_ctx, next_proto_cb, &next_proto);
-#endif // !OPENSSL_NO_NEXTPROTONEG
-#if OPENSSL_VERSION_NUMBER >= 0x10002000L
     // ALPN selection callback
     SSL_CTX_set_alpn_select_cb(ssl_ctx, alpn_select_proto_cb, this);
-#endif // OPENSSL_VERSION_NUMBER >= 0x10002000L
+
+#if defined(NGHTTP2_OPENSSL_IS_BORINGSSL) && defined(HAVE_LIBBROTLI)
+    if (!SSL_CTX_add_cert_compression_alg(
+          ssl_ctx, nghttp2::tls::CERTIFICATE_COMPRESSION_ALGO_BROTLI,
+          nghttp2::tls::cert_compress, nghttp2::tls::cert_decompress)) {
+      std::println(stderr, "SSL_CTX_add_cert_compression_alg failed.");
+      return std::unexpected{Error::CRYPTO};
+    }
+#endif // defined(NGHTTP2_OPENSSL_IS_BORINGSSL) &&
+       // defined(HAVE_LIBBROTLI)
+
+    if (auto rv = tls::setup_keylog_callback(ssl_ctx); !rv) {
+      std::println(stderr, "Failed to setup keylog");
+      return rv;
+    }
   }
 
   auto loop = EV_DEFAULT;
 
   Sessions sessions(this, loop, config_, ssl_ctx);
-  if (start_listen(this, loop, &sessions, config_) != 0) {
-    std::cerr << "Could not listen" << std::endl;
+  if (auto rv = start_listen(this, loop, &sessions, config_); !rv) {
+    std::println(stderr, "Could not listen");
     if (ssl_ctx) {
       SSL_CTX_free(ssl_ctx);
     }
-    return -1;
+    return rv;
   }
 
   ev_run(loop, 0);
-  return 0;
+
+  SSL_CTX_free(ssl_ctx);
+
+  return {};
 }
 
 const Config *HttpServer::get_config() const { return config_; }
