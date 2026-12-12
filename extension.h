@@ -45,8 +45,10 @@ public:
 	virtual void OnCompleted() = 0;
 	virtual ~IHTTPContext() {}
 
-	CURL *curl;
+	// Initialize to NULL so destructors can safely clean up contexts deleted prior to InitCurl()
+	CURL *curl = NULL;
 };
+
 
 struct CurlContext {
 	CurlContext(curl_socket_t socket) : socket(socket)
@@ -90,14 +92,17 @@ struct JSONObjectKeys {
 
 	void Next()
 	{
-		iter = json_object_iter_next(object, iter);
+		// Guard against advancing a NULL iterator at the end of the object
+		if (iter != NULL)
+		{
+			iter = json_object_iter_next(object, iter);
+		}
 	}
 
 private:
 	json_t *object;
 	void *iter;
 };
-
 
 /**
  * @brief Implementation of the REST in Pawn Extension.

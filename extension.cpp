@@ -81,7 +81,8 @@ static void CheckCompletedRequests()
 	}
 }
 
-static void PerformRequests(uv_timer_t *handle)
+// Suppress unused parameter warnings on libuv, libcurl, and SourceMod callbacks
+static void PerformRequests(uv_timer_t * /*handle*/)
 {
 	int running;
 	curl_multi_socket_action(g_Curl, CURL_SOCKET_TIMEOUT, 0, &running);
@@ -89,7 +90,7 @@ static void PerformRequests(uv_timer_t *handle)
 	CheckCompletedRequests();
 }
 
-static void CurlSocketActivity(uv_poll_t *handle, int status, int events)
+static void CurlSocketActivity(uv_poll_t *handle, int /*status*/, int events)
 {
 	CurlContext *context = (CurlContext *)handle->data;
 	int flags = 0;
@@ -109,7 +110,7 @@ static void CurlSocketActivity(uv_poll_t *handle, int status, int events)
 	CheckCompletedRequests();
 }
 
-static int CurlSocketCallback(CURL *curl, curl_socket_t socket, int action, void *userdata, void *socketdata)
+static int CurlSocketCallback(CURL * /*curl*/, curl_socket_t socket, int action, void * /*userdata*/, void *socketdata)
 {
 	CurlContext *context;
 	int events = 0;
@@ -147,7 +148,7 @@ static int CurlSocketCallback(CURL *curl, curl_socket_t socket, int action, void
 	return 0;
 }
 
-static int CurlTimeoutCallback(CURLM *multi, long timeout_ms, void *userdata)
+static int CurlTimeoutCallback(CURLM * /*multi*/, long timeout_ms, void * /*userdata*/)
 {
 	if (timeout_ms == -1)
 	{
@@ -159,12 +160,12 @@ static int CurlTimeoutCallback(CURLM *multi, long timeout_ms, void *userdata)
 	return 0;
 }
 
-static void EventLoop(void *data)
+static void EventLoop(void * /*data*/)
 {
 	uv_run(g_Loop, UV_RUN_DEFAULT);
 }
 
-static void AsyncPerformRequests(uv_async_t *handle)
+static void AsyncPerformRequests(uv_async_t * /*handle*/)
 {
 	g_RequestQueue.Lock();
 	IHTTPContext *context;
@@ -188,31 +189,51 @@ static void AsyncPerformRequests(uv_async_t *handle)
 	g_RequestQueue.Unlock();
 }
 
-static void AsyncStopLoop(uv_async_t *handle)
+static void AsyncStopLoop(uv_async_t * /*handle*/)
 {
-	uv_stop(g_Loop);
+	// Stop the timeout timer and close all persistent libuv handles so uv_run() can exit cleanly
+	// once all close callbacks have completed (preventing UV_EBUSY in uv_loop_close)
+	uv_timer_stop(&g_Timeout);
+	uv_close((uv_handle_t *)&g_Timeout, NULL);
+	uv_close((uv_handle_t *)&g_AsyncPerformRequests, NULL);
+	uv_close((uv_handle_t *)&g_AsyncStopLoop, NULL);
 }
 
-static void FrameHook(bool simulating)
+static void FrameHook(bool /*simulating*/)
 {
-	if (!g_RequestQueue.Empty())
+	// Lock g_RequestQueue before checking Empty() to avoid a data race with the libuv worker thread
+	g_RequestQueue.Lock();
+	bool hasPendingRequests = !g_RequestQueue.Empty();
+	g_RequestQueue.Unlock();
+
+	if (hasPendingRequests)
 	{
 		uv_async_send(&g_AsyncPerformRequests);
 	}
 
-	if (!g_CompletedRequestQueue.Empty())
+	// Drain up to MAX_PROCESS completed requests per game tick without holding the queue lock
+	// while executing SourcePawn completion callbacks
+	int count = 0;
+	while (count < MAX_PROCESS)
 	{
 		g_CompletedRequestQueue.Lock();
+		if (g_CompletedRequestQueue.Empty())
+		{
+			g_CompletedRequestQueue.Unlock();
+			break;
+		}
 		IHTTPContext *context = g_CompletedRequestQueue.Pop();
+		g_CompletedRequestQueue.Unlock();
 
+		// Execute plugin callback and free context outside the lock so the libuv thread is never blocked
 		context->OnCompleted();
 		delete context;
-
-		g_CompletedRequestQueue.Unlock();
+		count++;
 	}
 }
 
-bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool late)
+
+bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
 {
 	sharesys->AddNatives(myself, http_natives);
 	sharesys->AddNatives(myself, json_natives);
@@ -266,20 +287,48 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool late)
 
 void RipExt::SDK_OnUnload()
 {
-	uv_async_send(&g_AsyncStopLoop);
-	uv_thread_join(&g_Thread);
-	uv_loop_close(g_Loop);
+	// Remove the game frame hook first so no new async signals or completion callbacks run during shutdown
+	smutils->RemoveGameFrameHook(&FrameHook);
 
-	curl_multi_cleanup(&g_Curl);
+	// Signal the libuv worker thread to close all handles and exit uv_run() naturally
+	if (g_Loop != NULL)
+	{
+		uv_async_send(&g_AsyncStopLoop);
+		uv_thread_join(&g_Thread);
+		uv_loop_close(g_Loop);
+		g_Loop = NULL;
+	}
+
+	// Clean up libcurl multi handle and global state
+	if (g_Curl != NULL)
+	{
+		curl_multi_cleanup(g_Curl);
+		g_Curl = NULL;
+	}
 	curl_global_cleanup();
 
+	// Drain and free any unstarted requests remaining in g_RequestQueue
+	g_RequestQueue.Lock();
+	while (!g_RequestQueue.Empty())
+	{
+		delete g_RequestQueue.Pop();
+	}
+	g_RequestQueue.Unlock();
+
+	// Drain and free any finished requests that were not yet delivered to plugins
+	g_CompletedRequestQueue.Lock();
+	while (!g_CompletedRequestQueue.Empty())
+	{
+		delete g_CompletedRequestQueue.Pop();
+	}
+	g_CompletedRequestQueue.Unlock();
+
+	// Unregister all extension Handle types
 	handlesys->RemoveType(htHTTPClient, myself->GetIdentity());
 	handlesys->RemoveType(htHTTPRequest, myself->GetIdentity());
 	handlesys->RemoveType(htHTTPResponse, myself->GetIdentity());
 	handlesys->RemoveType(htJSON, myself->GetIdentity());
 	handlesys->RemoveType(htJSONObjectKeys, myself->GetIdentity());
-
-	smutils->RemoveGameFrameHook(&FrameHook);
 }
 
 void RipExt::AddRequestToQueue(IHTTPContext *context)
@@ -289,27 +338,29 @@ void RipExt::AddRequestToQueue(IHTTPContext *context)
 	g_RequestQueue.Unlock();
 }
 
-void HTTPClientHandler::OnHandleDestroy(HandleType_t type, void *object)
+// Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
+void HTTPClientHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	delete (HTTPClient *)object;
 }
 
-void HTTPRequestHandler::OnHandleDestroy(HandleType_t type, void *object)
+void HTTPRequestHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	delete (HTTPRequest *)object;
 }
 
-void HTTPResponseHandler::OnHandleDestroy(HandleType_t type, void *object)
+void HTTPResponseHandler::OnHandleDestroy(HandleType_t /*type*/, void * /*object*/)
 {
 	/* Response objects are automatically cleaned up */
 }
 
-void JSONHandler::OnHandleDestroy(HandleType_t type, void *object)
+void JSONHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	json_decref((json_t *)object);
 }
 
-void JSONObjectKeysHandler::OnHandleDestroy(HandleType_t type, void *object)
+void JSONObjectKeysHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
 {
 	delete (struct JSONObjectKeys *)object;
 }
+

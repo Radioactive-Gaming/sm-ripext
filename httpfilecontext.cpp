@@ -22,7 +22,8 @@
 #include "httpfilecontext.h"
 #include <sys/stat.h>
 
-static size_t IgnoreResponseBody(void *body, size_t size, size_t nmemb, void *userdata)
+// Suppress unused body and userdata parameters when discarding upload response payloads
+static size_t IgnoreResponseBody(void * /*body*/, size_t size, size_t nmemb, void * /*userdata*/)
 {
 	return size * nmemb;
 }
@@ -40,9 +41,23 @@ HTTPFileContext::~HTTPFileContext()
 {
 	forwards->ReleaseForward(forward);
 
-	curl_easy_cleanup(curl);
+	// Ensure the file handle is always closed even if the context is destroyed before OnCompleted() runs
+	if (file != NULL)
+	{
+		fclose(file);
+		file = NULL;
+	}
+
+	// Guard curl_easy_cleanup in case this context is destroyed prior to InitCurl()
+	if (curl != NULL)
+	{
+		curl_easy_cleanup(curl);
+		curl = NULL;
+	}
+
 	curl_slist_free_all(headers);
 }
+
 
 bool HTTPFileContext::InitCurl()
 {
@@ -118,7 +133,12 @@ bool HTTPFileContext::InitCurl()
 
 void HTTPFileContext::OnCompleted()
 {
-	fclose(file);
+	// Flush and close the file handle before notifying SourcePawn plugins so the file is unlocked on disk
+	if (file != NULL)
+	{
+		fclose(file);
+		file = NULL;
+	}
 
 	/* Return early if the plugin was unloaded while the thread was running */
 	if (forward->GetFunctionCount() == 0)

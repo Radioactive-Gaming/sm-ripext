@@ -36,7 +36,8 @@ static json_t *GetJSONFromHandle(IPluginContext *pContext, Handle_t hndl)
 	return json;
 }
 
-static cell_t CreateObject(IPluginContext *pContext, const cell_t *params)
+// Suppress unused params argument on parameterless constructors
+static cell_t CreateObject(IPluginContext *pContext, const cell_t * /*params*/)
 {
 	json_t *object = json_object();
 
@@ -176,7 +177,8 @@ static cell_t GetObjectInt64Value(IPluginContext *pContext, const cell_t *params
 		return 0;
 	}
 
-	char result[20];
+	// Allocate 24 bytes (INT64_MIN is 20 digits + sign + null terminator = 21 bytes minimum)
+	char result[24];
 	snprintf(result, sizeof(result), "%" JSON_INTEGER_FORMAT, json_integer_value(value));
 	pContext->StringToLocalUTF8(params[3], params[4], result, NULL);
 
@@ -392,6 +394,7 @@ static cell_t ClearObject(IPluginContext *pContext, const cell_t *params)
 	return (json_object_clear(object) == 0);
 }
 
+// Suppress unused params argument on parameterless constructors
 static cell_t CreateObjectKeys(IPluginContext *pContext, const cell_t *params)
 {
 	json_t *object = GetJSONFromHandle(pContext, params[1]);
@@ -440,7 +443,8 @@ static cell_t ReadObjectKey(IPluginContext *pContext, const cell_t *params)
 	return 1;
 }
 
-static cell_t CreateArray(IPluginContext *pContext, const cell_t *params)
+// Suppress unused params argument on parameterless constructors
+static cell_t CreateArray(IPluginContext *pContext, const cell_t * /*params*/)
 {
 	json_t *object = json_array();
 
