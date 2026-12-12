@@ -53,6 +53,27 @@ static json_t *GetJSONFromHandle(IPluginContext *pContext, Handle_t hndl)
 	return json;
 }
 
+// Create a completion forward and safely release it if binding the callback fails
+static IChangeableForward *CreateCompletionForward(IPluginContext *pContext, cell_t funcId)
+{
+	IPluginFunction *callback = pContext->GetFunctionById(funcId);
+	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
+	if (forward == NULL)
+	{
+		pContext->ThrowNativeError("Could not create forward.");
+		return NULL;
+	}
+	if (!forward->AddFunction(callback))
+	{
+		// Release the allocated forward so invalid callback IDs do not leak memory
+		forwards->ReleaseForward(forward);
+		pContext->ThrowNativeError("Could not add callback function to forward.");
+		return NULL;
+	}
+
+	return forward;
+}
+
 static cell_t CreateClient(IPluginContext *pContext, const cell_t *params)
 {
 	char *baseURL;
@@ -603,13 +624,13 @@ static cell_t PerformGetRequest(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[2]);
 	cell_t value = params[3];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[2]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->Perform("GET", NULL, forward, value);
@@ -635,13 +656,13 @@ static cell_t PerformPostRequest(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
 	cell_t value = params[4];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->Perform("POST", data, forward, value);
@@ -667,13 +688,13 @@ static cell_t PerformPutRequest(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
 	cell_t value = params[4];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->Perform("PUT", data, forward, value);
@@ -699,13 +720,13 @@ static cell_t PerformPatchRequest(IPluginContext *pContext, const cell_t *params
 		return 0;
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
 	cell_t value = params[4];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->Perform("PATCH", data, forward, value);
@@ -725,13 +746,13 @@ static cell_t PerformDeleteRequest(IPluginContext *pContext, const cell_t *param
 		return 0;
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[2]);
 	cell_t value = params[3];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[2]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->Perform("DELETE", NULL, forward, value);
@@ -754,13 +775,13 @@ static cell_t PerformDownloadFile(IPluginContext *pContext, const cell_t *params
 	char *path;
 	pContext->LocalToString(params[2], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
 	cell_t value = params[4];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->DownloadFile(path, forward, value);
@@ -783,13 +804,13 @@ static cell_t PerformUploadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[2], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
 	cell_t value = params[4];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->UploadFile(path, forward, value);
@@ -809,13 +830,13 @@ static cell_t PerformPostForm(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[2]);
 	cell_t value = params[3];
 
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL || !forward->AddFunction(callback))
+	// Create and validate the completion forward before queuing the request
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[2]);
+	if (forward == NULL)
 	{
-		return pContext->ThrowNativeError("Could not create forward.");
+		return 0;
 	}
 
 	request->PostForm(forward, value);
