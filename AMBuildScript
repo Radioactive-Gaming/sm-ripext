@@ -83,23 +83,26 @@ class ExtensionConfig(object):
 
   def configure(self):
     for cxx in self.all_targets:
-        self.configure_cxx(cxx)
+      self.configure_cxx(cxx)
 
   def configure_cxx(self, cxx):
     if cxx.family == 'msvc':
-      if cxx.version < 1900:
-        raise Exception('MSVC 2015 or later is required.')
+      # Visual Studio 2017 15.7+ is required for full C++17 support (/std:c++17)
+      if cxx.version < 1914:
+        raise Exception('MSVC 2017 15.7 or later is required.')
     elif cxx.family == 'gcc':
-      if cxx.version < 'gcc-4.9':
-        raise Exception('GCC 4.9 or later is required.')
+      # GCC 8+ is required for full C++17 support (-std=c++17)
+      if cxx.version < 'gcc-8.0':
+        raise Exception('GCC 8.0 or later is required.')
     elif cxx.family == 'clang':
-      if cxx.version < 'clang-3.4':
-        raise Exception('Clang 3.4 or later is required.')
+      # Clang 5+ is required for full C++17 support (-std=c++17)
+      if cxx.version < 'clang-5.0':
+        raise Exception('Clang 5.0 or later is required.')
 
     if cxx.like('gcc'):
       self.configure_gcc(cxx)
     elif cxx.family == 'msvc':
-      self.configure_msvc(cxx)
+     self.configure_msvc(cxx)
 
     # Optimization
     if builder.options.opt == '1':
@@ -143,12 +146,9 @@ class ExtensionConfig(object):
       '-fvisibility=hidden',
     ]
 
-    if cxx.version == 'apple-clang-6.0' or cxx.version == 'clang-3.4':
-      cxx.cxxflags += ['-std=c++1y']
-    else:
-      cxx.cxxflags += ['-std=c++14']
-
+    # Match SourceMod 1.12 and Metamod:Source 1.12 C++17 language standard
     cxx.cxxflags += [
+      '-std=c++17',
       '-fno-exceptions',
       '-fno-threadsafe-statics',
       '-Wno-non-virtual-dtor',
@@ -172,6 +172,13 @@ class ExtensionConfig(object):
       cxx.cxxflags += ['-Wno-delete-non-virtual-dtor']
     if cxx.version >= 'gcc-4.8':
       cxx.cflags += ['-Wno-unused-result']
+    if cxx.version >= 'gcc-8.0':
+      # Suppress GCC 8+ aggressive -O3 false positives in vendored C libraries (e.g. Jansson)
+      cxx.cflags += [
+        '-Wno-stringop-truncation',
+        '-Wno-format-truncation',
+        '-Wno-stringop-overflow',
+      ]
     if cxx.version >= 'gcc-9.0':
       cxx.cxxflags += ['-Wno-class-memaccess', '-Wno-packed-not-aligned']
 
@@ -210,6 +217,7 @@ class ExtensionConfig(object):
       '/W3',
     ]
     cxx.cxxflags += [
+      '/std:c++17',
       '/EHsc',
       '/GR-',
       '/TP',
