@@ -34,8 +34,11 @@
 // Use C++17 constexpr constants instead of preprocessor macros
 constexpr char SM_RIPEXT_CA_BUNDLE_PATH[] = "configs/ripext/ca-bundle.crt";
 constexpr char SM_RIPEXT_USER_AGENT[] = "sm-ripext/" SMEXT_CONF_VERSION;
+// Cap in-memory HTTP responses at 16 MiB to prevent unbounded RAM usage (large payloads should use DownloadFile)
+constexpr size_t MAX_RESPONSE_BODY_SIZE = 16 * 1024 * 1024;
 
 extern uv_loop_t *g_Loop;
+extern CURLSH *g_CurlShare;
 
 using HTTPHeaderMap = StringHashMap<std::string>;
 
@@ -89,6 +92,7 @@ struct HTTPResponse {
 
 	char *body = nullptr;
 	size_t size = 0;
+	size_t capacity = 0;
 };
 
 struct JSONObjectKeys {

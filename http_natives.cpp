@@ -179,7 +179,7 @@ static cell_t PostRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -214,7 +214,7 @@ static cell_t PutRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -249,7 +249,7 @@ static cell_t PatchRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -308,7 +308,7 @@ static cell_t DownloadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -339,7 +339,7 @@ static cell_t UploadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
 	if (callback == nullptr)
 	{
 		return pContext->ThrowNativeError("Invalid callback function.");
@@ -1081,14 +1081,33 @@ static cell_t GetResponseHeader(IPluginContext *pContext, const cell_t *params)
 	char *name;
 	pContext->LocalToString(params[2], &name);
 
-	// Lowercase the header name for case-insensitive lookup using a range-based for loop
-	std::string lowercaseName(name);
-	for (char &ch : lowercaseName)
+	// Lowercase on the stack for typical header names (< 128 bytes) to avoid game-thread heap allocations
+	size_t nameLen = strlen(name);
+	char stackName[128];
+	std::string heapName;
+	const char *lookupName = nullptr;
+
+	if (nameLen < sizeof(stackName))
 	{
-		ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+		for (size_t i = 0; i < nameLen; i++)
+		{
+			stackName[i] = static_cast<char>(tolower(static_cast<unsigned char>(name[i])));
+		}
+		stackName[nameLen] = '\0';
+		lookupName = stackName;
+	}
+	else
+	{
+		heapName.assign(name, nameLen);
+		for (char &ch : heapName)
+		{
+			ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+		}
+		lookupName = heapName.c_str();
 	}
 
-	HTTPHeaderMap::Result header = response->headers.find(lowercaseName.c_str());
+	HTTPHeaderMap::Result header = response->headers.find(lookupName);
+
 	if (!header.found())
 	{
 		return 0;

@@ -80,6 +80,9 @@ bool HTTPFileContext::InitCurl()
 		return false;
 	}
 
+	// Use a 64 KiB stdio buffer to minimize disk read/write syscalls during file transfers
+	setvbuf(file, nullptr, _IOFBF, 65536);
+
 	if (isUpload)
 	{
 		curl_easy_setopt(curl, CURLOPT_READDATA, file);
@@ -94,7 +97,14 @@ bool HTTPFileContext::InitCurl()
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fwrite);
 	}
 
+	if (g_CurlShare != nullptr)
+	{
+		curl_easy_setopt(curl, CURLOPT_SHARE, g_CurlShare);
+	}
+
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+	// Use a 64 KiB receive buffer to reduce write-callback frequency during downloads
+	curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
 	curl_easy_setopt(curl, CURLOPT_CAINFO, g_RipExt.caBundlePath);
 	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connectTimeout);
 	curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error);
@@ -103,6 +113,10 @@ bool HTTPFileContext::InitCurl()
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, maxRedirects);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_PIPEWAIT, 1L);
+	// Enable TCP keep-alive probes so NAT/firewall-dropped pooled connections are detected promptly
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
+	curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
 	curl_easy_setopt(curl, CURLOPT_PRIVATE, this);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout);
 	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -124,10 +138,6 @@ bool HTTPFileContext::InitCurl()
 
 #ifdef DEBUG
 	curl_easy_setopt(curl, CURLOPT_VERBOSE, 1L);
-#endif
-
-#ifdef WIN32
-	curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
 #endif
 
 	return true;

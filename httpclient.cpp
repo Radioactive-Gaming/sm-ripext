@@ -66,7 +66,12 @@ struct curl_slist *HTTPClient::BuildHeaders(const char *acceptTypes, const char 
 
 	for (HTTPHeaderMap::iterator iter = this->headers.iter(); !iter.empty(); iter.next())
 	{
-		std::string customHeader = std::string(iter->key.c_str()) + ": " + iter->value;
+		// Pre-reserve exact header line length to avoid intermediate std::string allocations
+		std::string customHeader;
+		customHeader.reserve(iter->key.length() + 2 + iter->value.length());
+		customHeader.append(iter->key.c_str(), iter->key.length());
+		customHeader.append(": ", 2);
+		customHeader.append(iter->value);
 		headers = curl_slist_append(headers, customHeader.c_str());
 	}
 

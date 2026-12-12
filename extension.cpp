@@ -23,6 +23,7 @@
 #include "httpclient.h"
 #include "httprequest.h"
 #include "queue.h"
+#include <atomic>
 #include <mutex>
 
 // Limit the max processing request per tick
@@ -35,7 +36,14 @@ SMEXT_LINK(&g_RipExt);
 LockedQueue<IHTTPContext *> g_RequestQueue;
 LockedQueue<IHTTPContext *> g_CompletedRequestQueue;
 
-CURLM *g_Curl;
+// Track queue sizes atomically so FrameHook() avoids acquiring mutexes on idle server ticks
+std::atomic<size_t> g_PendingRequestCount{0};
+std::atomic<size_t> g_CompletedRequestCount{0};
+// Coalesce uv_async_send() wakeups so we only issue one kernel wakeup per pending batch
+std::atomic<bool> g_PerformScheduled{false};
+
+CURLM *g_Curl = nullptr;
+CURLSH *g_CurlShare = nullptr;
 uv_loop_t *g_Loop;
 uv_thread_t g_Thread;
 uv_timer_t g_Timeout;
@@ -76,10 +84,11 @@ static void CheckCompletedRequests()
 		IHTTPContext *context = nullptr;
 		curl_easy_getinfo(curl, CURLINFO_PRIVATE, &context);
 
-		// Use C++17 std::scoped_lock for RAII mutex management
+		// Use C++17 std::scoped_lock for RAII mutex management and publish count atomically
 		{
 			std::scoped_lock lock(g_CompletedRequestQueue);
 			g_CompletedRequestQueue.Push(context);
+			g_CompletedRequestCount.fetch_add(1, std::memory_order_release);
 		}
 	}
 }
@@ -170,11 +179,14 @@ static void EventLoop(void * /*data*/)
 
 static void AsyncPerformRequests([[maybe_unused]] uv_async_t *handle)
 {
-	// Drain queued requests under a scoped RAII lock
+	// Clear scheduled flag before draining so any concurrent enqueue re-triggers a wakeup
+	g_PerformScheduled.store(false, std::memory_order_release);
+
 	std::scoped_lock lock(g_RequestQueue);
 	while (!g_RequestQueue.Empty())
 	{
 		IHTTPContext *context = g_RequestQueue.Pop();
+		g_PendingRequestCount.fetch_sub(1, std::memory_order_relaxed);
 		if (context->InitCurl())
 		{
 			curl_multi_add_handle(g_Curl, context->curl);
@@ -198,16 +210,16 @@ static void AsyncStopLoop(uv_async_t * /*handle*/)
 
 static void FrameHook([[maybe_unused]] bool simulating)
 {
-	// Use C++17 std::scoped_lock to safely check g_RequestQueue without a data race
-	bool hasPendingRequests = false;
-	{
-		std::scoped_lock lock(g_RequestQueue);
-		hasPendingRequests = !g_RequestQueue.Empty();
-	}
-
-	if (hasPendingRequests)
+	// Coalesce worker wakeups: only call uv_async_send() once per batch of queued requests
+	if (g_PendingRequestCount.load(std::memory_order_acquire) > 0 &&
+		!g_PerformScheduled.exchange(true, std::memory_order_acq_rel))
 	{
 		uv_async_send(&g_AsyncPerformRequests);
+	}
+
+	if (g_CompletedRequestCount.load(std::memory_order_acquire) == 0)
+	{
+		return;
 	}
 
 	// Drain up to MAX_PROCESS completed requests per game tick, releasing the lock before plugin callbacks
@@ -222,6 +234,7 @@ static void FrameHook([[maybe_unused]] bool simulating)
 				break;
 			}
 			context = g_CompletedRequestQueue.Pop();
+			g_CompletedRequestCount.fetch_sub(1, std::memory_order_relaxed);
 		}
 
 		// Execute plugin callback and free context outside the lock so the libuv thread is never blocked
@@ -254,6 +267,17 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, [[maybe_unused]] bool lat
 	}
 	curl_multi_setopt(g_Curl, CURLMOPT_SOCKETFUNCTION, &CurlSocketCallback);
 	curl_multi_setopt(g_Curl, CURLMOPT_TIMERFUNCTION, &CurlTimeoutCallback);
+	// Bound the libcurl multi connection cache and per-host concurrency to prevent socket exhaustion
+	curl_multi_setopt(g_Curl, CURLMOPT_MAXCONNECTS, 32L);
+	curl_multi_setopt(g_Curl, CURLMOPT_MAX_HOST_CONNECTIONS, 8L);
+
+	// Share DNS cache and TLS session tickets across all easy handles on the worker thread
+	g_CurlShare = curl_share_init();
+	if (g_CurlShare != nullptr)
+	{
+		curl_share_setopt(g_CurlShare, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+		curl_share_setopt(g_CurlShare, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+	}
 
 	/* Initialize libuv */
 	g_Loop = uv_default_loop();
@@ -315,6 +339,12 @@ void RipExt::SDK_OnUnload()
 	if (g_Curl != nullptr)
 	{
 		curl_multi_cleanup(g_Curl);
+		if (g_CurlShare != nullptr)
+		{
+			curl_share_cleanup(g_CurlShare);
+			g_CurlShare = nullptr;
+		}
+
 		g_Curl = nullptr;
 	}
 	curl_global_cleanup();
@@ -326,6 +356,7 @@ void RipExt::SDK_OnUnload()
 		{
 			delete g_RequestQueue.Pop();
 		}
+		g_PendingRequestCount.store(0, std::memory_order_relaxed);
 	}
 
 	// Drain and free any finished requests that were not yet delivered to plugins under a scoped lock
@@ -335,6 +366,7 @@ void RipExt::SDK_OnUnload()
 		{
 			delete g_CompletedRequestQueue.Pop();
 		}
+		g_CompletedRequestCount.store(0, std::memory_order_relaxed);
 	}
 
 	// Unregister all extension Handle types
@@ -347,9 +379,10 @@ void RipExt::SDK_OnUnload()
 
 void RipExt::AddRequestToQueue(IHTTPContext *context)
 {
-	// Use C++17 std::scoped_lock for RAII mutex management
+	// Use C++17 std::scoped_lock for RAII mutex management and publish count atomically
 	std::scoped_lock lock(g_RequestQueue);
 	g_RequestQueue.Push(context);
+	g_PendingRequestCount.fetch_add(1, std::memory_order_release);
 }
 
 // Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
