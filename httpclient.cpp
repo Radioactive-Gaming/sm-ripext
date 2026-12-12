@@ -83,23 +83,8 @@ struct curl_slist *HTTPClient::BuildHeaders(const char *acceptTypes, const char 
 	return headers;
 }
 
-void HTTPClient::Request(const char *method, const char *endpoint, json_t *data, IPluginFunction *callback, cell_t value)
+void HTTPClient::Request(const char *method, const char *endpoint, json_t *data, IChangeableForward *forward, cell_t value)
 {
-	IChangeableForward *forward = forwards->CreateForwardEx(nullptr, ET_Ignore, 3, nullptr, Param_Cell, Param_Cell, Param_String);
-	if (forward == nullptr)
-	{
-		smutils->LogError(myself, "Could not create forward.");
-		return;
-	}
-
-	if (!forward->AddFunction(callback))
-	{
-		// Release the allocated forward when binding the callback fails so it does not leak
-		forwards->ReleaseForward(forward);
-		smutils->LogError(myself, "Could not add callback function to forward.");
-		return;
-	}
-
 	// Pass std::string_view directly to BuildURL without allocating a temporary std::string
 	const std::string url = this->BuildURL(endpoint);
 	struct curl_slist *headers = this->BuildHeaders("application/json", "application/json");
@@ -109,23 +94,8 @@ void HTTPClient::Request(const char *method, const char *endpoint, json_t *data,
 	g_RipExt.AddRequestToQueue(context);
 }
 
-void HTTPClient::DownloadFile(const char *endpoint, const char *path, IPluginFunction *callback, cell_t value)
+void HTTPClient::DownloadFile(const char *endpoint, const char *path, IChangeableForward *forward, cell_t value)
 {
-	IChangeableForward *forward = forwards->CreateForwardEx(nullptr, ET_Ignore, 3, nullptr, Param_Cell, Param_Cell, Param_String);
-	if (forward == nullptr)
-	{
-		smutils->LogError(myself, "Could not create forward.");
-		return;
-	}
-
-	if (!forward->AddFunction(callback))
-	{
-		// Release the allocated forward when binding the callback fails so it does not leak
-		forwards->ReleaseForward(forward);
-		smutils->LogError(myself, "Could not add callback function to forward.");
-		return;
-	}
-
 	// Pass std::string_view directly to BuildURL without allocating a temporary std::string
 	const std::string url = this->BuildURL(endpoint);
 	struct curl_slist *headers = this->BuildHeaders("*/*", "application/octet-stream");
@@ -135,23 +105,8 @@ void HTTPClient::DownloadFile(const char *endpoint, const char *path, IPluginFun
 	g_RipExt.AddRequestToQueue(context);
 }
 
-void HTTPClient::UploadFile(const char *endpoint, const char *path, IPluginFunction *callback, cell_t value)
+void HTTPClient::UploadFile(const char *endpoint, const char *path, IChangeableForward *forward, cell_t value)
 {
-	IChangeableForward *forward = forwards->CreateForwardEx(nullptr, ET_Ignore, 3, nullptr, Param_Cell, Param_Cell, Param_String);
-	if (forward == nullptr)
-	{
-		smutils->LogError(myself, "Could not create forward.");
-		return;
-	}
-
-	if (!forward->AddFunction(callback))
-	{
-		// Release the allocated forward when binding the callback fails so it does not leak
-		forwards->ReleaseForward(forward);
-		smutils->LogError(myself, "Could not add callback function to forward.");
-		return;
-	}
-
 	// Pass std::string_view directly to BuildURL without allocating a temporary std::string
 	const std::string url = this->BuildURL(endpoint);
 	struct curl_slist *headers = this->BuildHeaders("*/*", "application/octet-stream");

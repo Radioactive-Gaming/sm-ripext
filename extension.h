@@ -267,6 +267,10 @@ struct JSONObjectKeys {
 
 	const char *GetKey()
 	{
+		if (iter == nullptr)
+		{
+			return nullptr;
+		}
 		return json_object_iter_key(iter);
 	}
 

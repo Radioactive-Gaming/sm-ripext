@@ -329,7 +329,7 @@ static cell_t SetObjectInt64Value(IPluginContext *pContext, const cell_t *params
 	char *val;
 	pContext->LocalToString(params[3], &val);
 
-	json_t *value = json_integer(strtoll(val, nullptr, 10));
+	json_t *value = json_integer(json_strtoint(val, nullptr, 10));
 
 	return (json_object_set_new(object, key, value) == 0);
 }
@@ -404,6 +404,12 @@ static cell_t CreateObjectKeys(IPluginContext *pContext, const cell_t *params)
 	json_t *object = GetJSONFromHandle(pContext, params[1]);
 	if (object == nullptr)
 	{
+		return BAD_HANDLE;
+	}
+
+	if (!json_is_object(object))
+	{
+		pContext->ThrowNativeError("JSON value is not an object.");
 		return BAD_HANDLE;
 	}
 
