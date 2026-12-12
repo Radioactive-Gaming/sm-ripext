@@ -9,10 +9,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-2022]
+        os: [ubuntu-24.04, windows-2022]
         sourcemod-version: [1.12-dev]
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             target-archs: x86,x86_64
 
           - os: windows-2022
