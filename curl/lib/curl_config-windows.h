@@ -1,5 +1,7 @@
 /* lib/curl_config.h.in.  Generated somehow by cmake.  */
 
+#define CURL_OS "Windows"
+
 /* when building libcurl itself */
 /* #undef BUILDING_LIBCURL */
 

@@ -7,8 +7,8 @@
  *                            | (__| |_| |  _ <| |___
  *                             \___|\___/|_| \_\_____|
  *
- * Copyright (C) 2017, Florin Petriuc, <petriuc.florin@gmail.com>
- * Copyright (C) 2018 - 2022, Daniel Stenberg, <daniel@haxx.se>, et al.
+ * Copyright (C) Florin Petriuc, <petriuc.florin@gmail.com>
+ * Copyright (C) Daniel Stenberg, <daniel@haxx.se>, et al.
  *
  * This software is licensed as described in the file COPYING, which
  * you should have received as part of this distribution. The terms
@@ -21,25 +21,75 @@
  * This software is distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY
  * KIND, either express or implied.
  *
+ * SPDX-License-Identifier: curl
+ *
  ***************************************************************************/
+#include "curl_setup.h"
 
-#ifndef CURL_DISABLE_CRYPTO_AUTH
-#include "curl_hmac.h"
+#if !defined(CURL_DISABLE_AWS) || !defined(CURL_DISABLE_HTTPSIG) || \
+  !defined(CURL_DISABLE_DIGEST_AUTH) ||                             \
+  defined(USE_LIBSSH2) || defined(USE_SSL)
 
-extern const struct HMAC_params Curl_HMAC_SHA256[1];
+/* Recommended order of crypto backends:
+   1. USE_OPENSSL
+   2. USE_WOLFSSL
+   3. USE_GNUTLS
+   4. USE_MBEDTLS
+   5. USE_RUSTLS (not supported)
+   6. __APPLE__
+   7. _WIN32
+ */
 
-#ifdef USE_WOLFSSL
-/* SHA256_DIGEST_LENGTH is an enum value in wolfSSL. Need to import it from
- * sha.h*/
+#ifdef USE_OPENSSL
+#define USE_OPENSSL_SHA256
+#define CURL_HAVE_SHA256
+#endif
+
+#if !defined(CURL_HAVE_SHA256) && defined(USE_WOLFSSL)
 #include <wolfssl/options.h>
-#include <wolfssl/openssl/sha.h>
-#else
-#define SHA256_DIGEST_LENGTH 32
+#ifndef NO_SHA256
+#define USE_WOLFSSL_SHA256
+#define CURL_HAVE_SHA256
+#endif
 #endif
 
-CURLcode Curl_sha256it(unsigned char *outbuffer, const unsigned char *input,
-                       const size_t len);
-
+#if !defined(CURL_HAVE_SHA256) && defined(USE_GNUTLS)
+#define USE_GNUTLS_SHA256
+#define CURL_HAVE_SHA256
 #endif
+
+#if !defined(CURL_HAVE_SHA256) && defined(USE_MBEDTLS)
+#include <mbedtls/version.h>
+#if MBEDTLS_VERSION_NUMBER < 0x03020000
+#error "mbedTLS 3.2.0 or greater required"
+#endif
+#include <psa/crypto_config.h>
+#if defined(PSA_WANT_ALG_SHA_256) && PSA_WANT_ALG_SHA_256
+#define USE_MBEDTLS_SHA256
+#define CURL_HAVE_SHA256
+#endif
+#endif
+
+#if !defined(CURL_HAVE_SHA256) && \
+  (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && \
+           __MAC_OS_X_VERSION_MAX_ALLOWED >= 1040) || \
+  (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && \
+           __IPHONE_OS_VERSION_MAX_ALLOWED >= 20000)
+#define USE_APPLE_SHA256
+#define CURL_HAVE_SHA256
+#endif
+
+#if !defined(CURL_HAVE_SHA256) && defined(_WIN32)
+#define USE_WIN32_SHA256
+#define CURL_HAVE_SHA256
+#endif
+
+#define CURL_SHA256_DIGEST_LEN 32
+
+extern const struct HMAC_params Curl_HMAC_SHA256;
+
+#include "curl_hmac.h"
+CURLcode Curl_sha256it(uint8_t *digest, const void *input, size_t input_len);
+#endif /* AWS, httpsig, DIGEST, or libssh2 */
 
 #endif /* HEADER_CURL_SHA256_H */
