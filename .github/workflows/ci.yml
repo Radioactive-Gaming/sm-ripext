@@ -53,8 +53,9 @@ jobs:
         env:
           BREAKPAD_SYMBOL_SERVER: ${{ secrets.BREAKPAD_SYMBOL_SERVER }}
         run: |
-          mkdir build && cd build
-          perl ../curl/scripts/mk-ca-bundle.pl
+          mkdir -p build && cd build
+          mkdir -p package/addons/sourcemod/configs/ripext
+          perl ../curl/scripts/mk-ca-bundle.pl package/addons/sourcemod/configs/ripext/ca-bundle.crt
           BREAKPAD_FLAGS=""
           if [ "${GITHUB_REF}" = "refs/heads/sm-1.12" ] && [ -n "${BREAKPAD_SYMBOL_SERVER}" ]; then
             BREAKPAD_FLAGS="--breakpad-dump --symbol-files"

@@ -92,14 +92,17 @@ struct JSONObjectKeys {
 
 	void Next()
 	{
-		iter = json_object_iter_next(object, iter);
+		// Guard against advancing a NULL iterator at the end of the object
+		if (iter != NULL)
+		{
+			iter = json_object_iter_next(object, iter);
+		}
 	}
 
 private:
 	json_t *object;
 	void *iter;
 };
-
 
 /**
  * @brief Implementation of the REST in Pawn Extension.
