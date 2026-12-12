@@ -332,7 +332,7 @@
 
 /* Define to 1 if you have a working IoctlSocket camel case FIONBIO function.
    */
-#define HAVE_IOCTLSOCKET_CAMEL_FIONBIO 1
+/* #undef HAVE_IOCTLSOCKET_CAMEL_FIONBIO */
 
 /* Define to 1 if you have a working ioctlsocket FIONBIO function. */
 #define HAVE_IOCTLSOCKET_FIONBIO 1
