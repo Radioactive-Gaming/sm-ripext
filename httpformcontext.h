@@ -22,20 +22,23 @@
 #ifndef SM_RIPEXT_HTTPFORMCONTEXT_H_
 #define SM_RIPEXT_HTTPFORMCONTEXT_H_
 
+#include <string_view>
 #include "extension.h"
 
 class HTTPFormContext : public IHTTPContext
 {
 public:
-	HTTPFormContext(const std::string &url, const std::string &formData,
+	// Accept std::string_view parameters to avoid unnecessary string copies on construction
+	HTTPFormContext(std::string_view url, std::string_view formData,
 		struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 		long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
-		bool useBasicAuth, const std::string &username, const std::string &password);
+		bool useBasicAuth, std::string_view username, std::string_view password);
 	~HTTPFormContext();
 
 public: // IHTTPContext
-	bool InitCurl();
-	void OnCompleted();
+	// Explicitly mark overrides so signature mismatches are caught at compile time
+	bool InitCurl() override;
+	void OnCompleted() override;
 
 private:
 	struct HTTPResponse response;

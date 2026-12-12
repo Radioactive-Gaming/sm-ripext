@@ -29,7 +29,7 @@ class HTTPClient
 public:
 	HTTPClient(const char *baseURL) : baseURL(baseURL) {}
 
-	const std::string BuildURL(const std::string &endpoint) const;
+	const std::string BuildURL(std::string_view endpoint) const;
 
 	struct curl_slist *BuildHeaders(const char *acceptTypes, const char *contentType);
 

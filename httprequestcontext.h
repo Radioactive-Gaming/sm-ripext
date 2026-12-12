@@ -22,44 +22,46 @@
 #ifndef SM_RIPEXT_HTTPREQUESTCONTEXT_H_
 #define SM_RIPEXT_HTTPREQUESTCONTEXT_H_
 
+#include <string_view>
 #include "extension.h"
 
 class HTTPRequestContext : public IHTTPContext
 {
 public:
-	HTTPRequestContext(const std::string &method, const std::string &url, json_t *data,
-		struct curl_slist *headers, IChangeableForward *forward, cell_t value,
-		long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
-		bool useBasicAuth, const std::string &username, const std::string &password);
-	~HTTPRequestContext();
+    // Accept std::string_view parameters to avoid unnecessary string copies on construction
+    HTTPRequestContext(std::string_view method, std::string_view url, json_t *data,
+        struct curl_slist *headers, IChangeableForward *forward, cell_t value,
+        long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
+        bool useBasicAuth, std::string_view username, std::string_view password);
+    ~HTTPRequestContext();
 
 public: // IHTTPContext
-	// Explicitly mark overrides so signature mismatches are caught at compile time
-	bool InitCurl() override;
-	void OnCompleted() override;
+    // Explicitly mark overrides so signature mismatches are caught at compile time
+    bool InitCurl() override;
+    void OnCompleted() override;
 
-public:
-	char *body = NULL;
-	size_t pos = 0;
-	size_t size = 0;
+    char *body = nullptr;
+    size_t size = 0;
+    size_t pos = 0;
 
 private:
-	struct HTTPResponse response;
+    struct HTTPResponse response;
 
-	const std::string method;
-	const std::string url;
-	struct curl_slist *headers;
-	IChangeableForward *forward;
-	cell_t value;
-	char error[CURL_ERROR_SIZE] = {'\0'};
-	long connectTimeout;
-	long maxRedirects;
-	long timeout;
-	curl_off_t maxSendSpeed;
-	curl_off_t maxRecvSpeed;
-	bool useBasicAuth;
-	const std::string username;
-	const std::string password;
+    const std::string method;
+    const std::string url;
+    struct curl_slist *headers;
+    
+    IChangeableForward *forward;
+    cell_t value;
+    char error[CURL_ERROR_SIZE] = {'\0'};
+    long connectTimeout;
+    long maxRedirects;
+    long timeout;
+    curl_off_t maxSendSpeed;
+    curl_off_t maxRecvSpeed;
+    bool useBasicAuth;
+    const std::string username;
+    const std::string password;
 };
 
 #endif // SM_RIPEXT_HTTPREQUESTCONTEXT_H_

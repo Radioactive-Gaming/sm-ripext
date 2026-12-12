@@ -31,12 +31,13 @@
 #include <uv.h>
 #include "smsdk_ext.h"
 
-#define SM_RIPEXT_CA_BUNDLE_PATH "configs/ripext/ca-bundle.crt"
-#define SM_RIPEXT_USER_AGENT "sm-ripext/" SMEXT_CONF_VERSION
+// Use C++17 constexpr constants instead of preprocessor macros
+constexpr char SM_RIPEXT_CA_BUNDLE_PATH[] = "configs/ripext/ca-bundle.crt";
+constexpr char SM_RIPEXT_USER_AGENT[] = "sm-ripext/" SMEXT_CONF_VERSION;
 
 extern uv_loop_t *g_Loop;
 
-typedef StringHashMap<std::string> HTTPHeaderMap;
+using HTTPHeaderMap = StringHashMap<std::string>;
 
 class IHTTPContext
 {
@@ -45,8 +46,8 @@ public:
 	virtual void OnCompleted() = 0;
 	virtual ~IHTTPContext() {}
 
-	// Initialize to NULL so destructors can safely clean up contexts deleted prior to InitCurl()
-	CURL *curl = NULL;
+	// Initialize to nullptr so destructors can safely clean up contexts deleted prior to InitCurl()
+	CURL *curl = nullptr;
 };
 
 
@@ -60,12 +61,12 @@ struct CurlContext {
 	void Destroy()
 	{
 		uv_poll_stop(&poll_handle);
-		uv_close((uv_handle_t *)&poll_handle, OnClosed);
+		uv_close(reinterpret_cast<uv_handle_t *>(&poll_handle), OnClosed);
 	}
 
 	static void OnClosed(uv_handle_t *handle)
 	{
-		delete (CurlContext *)handle->data;
+		delete static_cast<CurlContext *>(handle->data);
 	}
 
 	curl_socket_t socket;
@@ -74,11 +75,11 @@ struct CurlContext {
 
 struct HTTPResponse {
 	long status = 0;
-	json_t *data = NULL;
+	json_t *data = nullptr;
 	Handle_t hndlData = BAD_HANDLE;
 	HTTPHeaderMap headers;
 
-	char *body = NULL;
+	char *body = nullptr;
 	size_t size = 0;
 };
 
@@ -92,8 +93,8 @@ struct JSONObjectKeys {
 
 	void Next()
 	{
-		// Guard against advancing a NULL iterator at the end of the object
-		if (iter != NULL)
+		// Guard against advancing a nullptr iterator at the end of the object
+		if (iter != nullptr)
 		{
 			iter = json_object_iter_next(object, iter);
 		}

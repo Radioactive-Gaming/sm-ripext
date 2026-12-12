@@ -32,7 +32,7 @@ static HTTPRequest *GetRequestFromHandle(IPluginContext *pContext, Handle_t hndl
 	if ((err=handlesys->ReadHandle(hndl, htHTTPRequest, &sec, (void **)&request)) != HandleError_None)
 	{
 		pContext->ThrowNativeError("Invalid HTTPRequest handle %x (error %d)", hndl, err);
-		return NULL;
+		return nullptr;
 	}
 
 	return request;
@@ -47,7 +47,7 @@ static json_t *GetJSONFromHandle(IPluginContext *pContext, Handle_t hndl)
 	if ((err=handlesys->ReadHandle(hndl, htJSON, &sec, (void **)&json)) != HandleError_None)
 	{
 		pContext->ThrowNativeError("Invalid JSON handle %x (error %d)", hndl, err);
-		return NULL;
+		return nullptr;
 	}
 
 	return json;
@@ -57,18 +57,18 @@ static json_t *GetJSONFromHandle(IPluginContext *pContext, Handle_t hndl)
 static IChangeableForward *CreateCompletionForward(IPluginContext *pContext, cell_t funcId)
 {
 	IPluginFunction *callback = pContext->GetFunctionById(funcId);
-	IChangeableForward *forward = forwards->CreateForwardEx(NULL, ET_Ignore, 3, NULL, Param_Cell, Param_Cell, Param_String);
-	if (forward == NULL)
+	IChangeableForward *forward = forwards->CreateForwardEx(nullptr, ET_Ignore, 3, nullptr, Param_Cell, Param_Cell, Param_String);
+	if (forward == nullptr)
 	{
 		pContext->ThrowNativeError("Could not create forward.");
-		return NULL;
+		return nullptr;
 	}
 	if (!forward->AddFunction(callback))
 	{
 		// Release the allocated forward so invalid callback IDs do not leak memory
 		forwards->ReleaseForward(forward);
 		pContext->ThrowNativeError("Could not add callback function to forward.");
-		return NULL;
+		return nullptr;
 	}
 
 	return forward;
@@ -89,7 +89,7 @@ static cell_t CreateClient(IPluginContext *pContext, const cell_t *params)
 
 	HandleError err;
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
-	Handle_t hndl = handlesys->CreateHandleEx(htHTTPClient, client, &sec, NULL, &err);
+	Handle_t hndl = handlesys->CreateHandleEx(htHTTPClient, client, &sec, nullptr, &err);
 	if (hndl == BAD_HANDLE)
 	{
 		delete client;
@@ -142,7 +142,7 @@ static cell_t GetRequest(IPluginContext *pContext, const cell_t *params)
 	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
 	cell_t value = params[4];
 
-	client->Request("GET", endpoint, NULL, callback, value);
+	client->Request("GET", endpoint, nullptr, callback, value);
 
 	return 1;
 }
@@ -255,7 +255,7 @@ static cell_t DeleteRequest(IPluginContext *pContext, const cell_t *params)
 	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
 	cell_t value = params[4];
 
-	client->Request("DELETE", endpoint, NULL, callback, value);
+	client->Request("DELETE", endpoint, nullptr, callback, value);
 
 	return 1;
 }
@@ -487,7 +487,7 @@ static cell_t CreateRequest(IPluginContext *pContext, const cell_t *params)
 
 	HandleError err;
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
-	Handle_t hndlRequest = handlesys->CreateHandleEx(htHTTPRequest, request, &sec, NULL, &err);
+	Handle_t hndlRequest = handlesys->CreateHandleEx(htHTTPRequest, request, &sec, nullptr, &err);
 	if (hndlRequest == BAD_HANDLE)
 	{
 		delete request;
@@ -502,7 +502,7 @@ static cell_t CreateRequest(IPluginContext *pContext, const cell_t *params)
 static cell_t AppendRequestFormParam(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -534,7 +534,7 @@ static cell_t AppendRequestFormParam(IPluginContext *pContext, const cell_t *par
 static cell_t AppendRequestQueryParam(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -566,7 +566,7 @@ static cell_t AppendRequestQueryParam(IPluginContext *pContext, const cell_t *pa
 static cell_t SetRequestBasicAuth(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -585,7 +585,7 @@ static cell_t SetRequestBasicAuth(IPluginContext *pContext, const cell_t *params
 static cell_t SetRequestHeader(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -619,7 +619,7 @@ static cell_t PerformGetRequest(IPluginContext *pContext, const cell_t *params)
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -628,12 +628,12 @@ static cell_t PerformGetRequest(IPluginContext *pContext, const cell_t *params)
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[2]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
 
-	request->Perform("GET", NULL, forward, value);
+	request->Perform("GET", nullptr, forward, value);
 
 	handlesys->FreeHandle(params[1], &sec);
 
@@ -645,13 +645,13 @@ static cell_t PerformPostRequest(IPluginContext *pContext, const cell_t *params)
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
 
 	json_t *data = GetJSONFromHandle(pContext, params[2]);
-	if (data == NULL)
+	if (data == nullptr)
 	{
 		return 0;
 	}
@@ -660,7 +660,7 @@ static cell_t PerformPostRequest(IPluginContext *pContext, const cell_t *params)
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
@@ -677,13 +677,13 @@ static cell_t PerformPutRequest(IPluginContext *pContext, const cell_t *params)
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
 
 	json_t *data = GetJSONFromHandle(pContext, params[2]);
-	if (data == NULL)
+	if (data == nullptr)
 	{
 		return 0;
 	}
@@ -692,7 +692,7 @@ static cell_t PerformPutRequest(IPluginContext *pContext, const cell_t *params)
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
@@ -709,13 +709,13 @@ static cell_t PerformPatchRequest(IPluginContext *pContext, const cell_t *params
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
 
 	json_t *data = GetJSONFromHandle(pContext, params[2]);
-	if (data == NULL)
+	if (data == nullptr)
 	{
 		return 0;
 	}
@@ -724,7 +724,7 @@ static cell_t PerformPatchRequest(IPluginContext *pContext, const cell_t *params
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
@@ -741,7 +741,7 @@ static cell_t PerformDeleteRequest(IPluginContext *pContext, const cell_t *param
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -750,12 +750,12 @@ static cell_t PerformDeleteRequest(IPluginContext *pContext, const cell_t *param
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[2]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
 
-	request->Perform("DELETE", NULL, forward, value);
+	request->Perform("DELETE", nullptr, forward, value);
 
 	handlesys->FreeHandle(params[1], &sec);
 
@@ -767,7 +767,7 @@ static cell_t PerformDownloadFile(IPluginContext *pContext, const cell_t *params
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -779,7 +779,7 @@ static cell_t PerformDownloadFile(IPluginContext *pContext, const cell_t *params
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
@@ -796,7 +796,7 @@ static cell_t PerformUploadFile(IPluginContext *pContext, const cell_t *params)
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -808,7 +808,7 @@ static cell_t PerformUploadFile(IPluginContext *pContext, const cell_t *params)
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
@@ -825,7 +825,7 @@ static cell_t PerformPostForm(IPluginContext *pContext, const cell_t *params)
 	HandleSecurity sec(pContext->GetIdentity(), myself->GetIdentity());
 
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -834,7 +834,7 @@ static cell_t PerformPostForm(IPluginContext *pContext, const cell_t *params)
 
 	// Create and validate the completion forward before queuing the request
 	IChangeableForward *forward = CreateCompletionForward(pContext, params[2]);
-	if (forward == NULL)
+	if (forward == nullptr)
 	{
 		return 0;
 	}
@@ -849,7 +849,7 @@ static cell_t PerformPostForm(IPluginContext *pContext, const cell_t *params)
 static cell_t GetRequestConnectTimeout(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -860,7 +860,7 @@ static cell_t GetRequestConnectTimeout(IPluginContext *pContext, const cell_t *p
 static cell_t SetRequestConnectTimeout(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -873,7 +873,7 @@ static cell_t SetRequestConnectTimeout(IPluginContext *pContext, const cell_t *p
 static cell_t GetRequestMaxRedirects(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -884,7 +884,7 @@ static cell_t GetRequestMaxRedirects(IPluginContext *pContext, const cell_t *par
 static cell_t SetRequestMaxRedirects(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -897,7 +897,7 @@ static cell_t SetRequestMaxRedirects(IPluginContext *pContext, const cell_t *par
 static cell_t GetRequestMaxRecvSpeed(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -908,7 +908,7 @@ static cell_t GetRequestMaxRecvSpeed(IPluginContext *pContext, const cell_t *par
 static cell_t SetRequestMaxRecvSpeed(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -921,7 +921,7 @@ static cell_t SetRequestMaxRecvSpeed(IPluginContext *pContext, const cell_t *par
 static cell_t GetRequestMaxSendSpeed(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -932,7 +932,7 @@ static cell_t GetRequestMaxSendSpeed(IPluginContext *pContext, const cell_t *par
 static cell_t SetRequestMaxSendSpeed(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -945,7 +945,7 @@ static cell_t SetRequestMaxSendSpeed(IPluginContext *pContext, const cell_t *par
 static cell_t GetRequestTimeout(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -956,7 +956,7 @@ static cell_t GetRequestTimeout(IPluginContext *pContext, const cell_t *params)
 static cell_t SetRequestTimeout(IPluginContext *pContext, const cell_t *params)
 {
 	HTTPRequest *request = GetRequestFromHandle(pContext, params[1]);
-	if (request == NULL)
+	if (request == nullptr)
 	{
 		return 0;
 	}
@@ -984,13 +984,13 @@ static cell_t GetResponseData(IPluginContext *pContext, const cell_t *params)
 	{
 		json_error_t error;
 		response->data = json_loads(response->body, 0, &error);
-		if (response->data == NULL)
+		if (response->data == nullptr)
 		{
 			pContext->ThrowNativeError("Invalid JSON in line %d, column %d: %s", error.line, error.column, error.text);
 			return BAD_HANDLE;
 		}
 
-		response->hndlData = handlesys->CreateHandleEx(htJSON, response->data, &sec, NULL, &err);
+		response->hndlData = handlesys->CreateHandleEx(htJSON, response->data, &sec, nullptr, &err);
 		if (response->hndlData == BAD_HANDLE)
 		{
 			json_decref(response->data);
@@ -1033,10 +1033,11 @@ static cell_t GetResponseHeader(IPluginContext *pContext, const cell_t *params)
 	char *name;
 	pContext->LocalToString(params[2], &name);
 
+	// Lowercase the header name for case-insensitive lookup using a range-based for loop
 	std::string lowercaseName(name);
-	for (size_t i = 0; i < lowercaseName.size(); i++)
+	for (char &ch : lowercaseName)
 	{
-		lowercaseName[i] = tolower(lowercaseName[i]);
+		ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
 	}
 
 	HTTPHeaderMap::Result header = response->headers.find(lowercaseName.c_str());
@@ -1045,7 +1046,7 @@ static cell_t GetResponseHeader(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	pContext->StringToLocalUTF8(params[3], params[4], header->value.c_str(), NULL);
+	pContext->StringToLocalUTF8(params[3], params[4], header->value.c_str(), nullptr);
 
 	return 1;
 }
@@ -1099,5 +1100,5 @@ const sp_nativeinfo_t http_natives[] =
 	{"HTTPResponse.Status.get",			GetResponseStatus},
 	{"HTTPResponse.GetHeader",			GetResponseHeader},
 
-	{NULL,								NULL}
+	{nullptr,								nullptr}
 };

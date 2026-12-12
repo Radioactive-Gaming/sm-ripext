@@ -23,9 +23,10 @@
 #include "httpclient.h"
 #include "httprequest.h"
 #include "queue.h"
+#include <mutex>
 
 // Limit the max processing request per tick
-#define MAX_PROCESS 10
+constexpr int MAX_PROCESS = 10;
 
 RipExt g_RipExt;		/**< Global singleton for extension's main interface */
 
@@ -72,12 +73,14 @@ static void CheckCompletedRequests()
 		CURL *curl = message->easy_handle;
 		curl_multi_remove_handle(g_Curl, curl);
 
-		IHTTPContext *context;
+		IHTTPContext *context = nullptr;
 		curl_easy_getinfo(curl, CURLINFO_PRIVATE, &context);
 
-		g_CompletedRequestQueue.Lock();
-		g_CompletedRequestQueue.Push(context);
-		g_CompletedRequestQueue.Unlock();
+		// Use C++17 std::scoped_lock for RAII mutex management
+		{
+			std::scoped_lock lock(g_CompletedRequestQueue);
+			g_CompletedRequestQueue.Push(context);
+		}
 	}
 }
 
@@ -92,7 +95,7 @@ static void PerformRequests(uv_timer_t * /*handle*/)
 
 static void CurlSocketActivity(uv_poll_t *handle, int /*status*/, int events)
 {
-	CurlContext *context = (CurlContext *)handle->data;
+	auto *context = static_cast<CurlContext *>(handle->data);
 	int flags = 0;
 
 	if (events & UV_READABLE)
@@ -120,7 +123,7 @@ static int CurlSocketCallback(CURL * /*curl*/, curl_socket_t socket, int action,
 		case CURL_POLL_IN:
 		case CURL_POLL_OUT:
 		case CURL_POLL_INOUT:
-			context = socketdata ? (CurlContext *)socketdata : new CurlContext(socket);
+			context = socketdata ? static_cast<CurlContext *>(socketdata) : new CurlContext(socket);
 			curl_multi_assign(g_Curl, socket, context);
 
 			if (action != CURL_POLL_IN)
@@ -137,10 +140,10 @@ static int CurlSocketCallback(CURL * /*curl*/, curl_socket_t socket, int action,
 		case CURL_POLL_REMOVE:
 			if (socketdata)
 			{
-				context = (CurlContext *)socketdata;
+				context = static_cast<CurlContext *>(socketdata);
 				context->Destroy();
 
-				curl_multi_assign(g_Curl, socket, NULL);
+				curl_multi_assign(g_Curl, socket, nullptr);
 			}
 			break;
 	}
@@ -165,28 +168,22 @@ static void EventLoop(void * /*data*/)
 	uv_run(g_Loop, UV_RUN_DEFAULT);
 }
 
-static void AsyncPerformRequests(uv_async_t * /*handle*/)
+static void AsyncPerformRequests([[maybe_unused]] uv_async_t *handle)
 {
-	g_RequestQueue.Lock();
-	IHTTPContext *context;
-	// Limiter
-	int count = 0;
-
-	while (!g_RequestQueue.Empty() && count < MAX_PROCESS)
+	// Drain queued requests under a scoped RAII lock
+	std::scoped_lock lock(g_RequestQueue);
+	while (!g_RequestQueue.Empty())
 	{
-		context = g_RequestQueue.Pop();
-
-		if (!context->InitCurl())
+		IHTTPContext *context = g_RequestQueue.Pop();
+		if (context->InitCurl())
+		{
+			curl_multi_add_handle(g_Curl, context->curl);
+		}
+		else
 		{
 			delete context;
-			continue;
 		}
-
-		curl_multi_add_handle(g_Curl, context->curl);
-		count++;
 	}
-
-	g_RequestQueue.Unlock();
 }
 
 static void AsyncStopLoop(uv_async_t * /*handle*/)
@@ -194,36 +191,38 @@ static void AsyncStopLoop(uv_async_t * /*handle*/)
 	// Stop the timeout timer and close all persistent libuv handles so uv_run() can exit cleanly
 	// once all close callbacks have completed (preventing UV_EBUSY in uv_loop_close)
 	uv_timer_stop(&g_Timeout);
-	uv_close((uv_handle_t *)&g_Timeout, NULL);
-	uv_close((uv_handle_t *)&g_AsyncPerformRequests, NULL);
-	uv_close((uv_handle_t *)&g_AsyncStopLoop, NULL);
+	uv_close(reinterpret_cast<uv_handle_t *>(&g_Timeout), nullptr);
+	uv_close(reinterpret_cast<uv_handle_t *>(&g_AsyncPerformRequests), nullptr);
+	uv_close(reinterpret_cast<uv_handle_t *>(&g_AsyncStopLoop), nullptr);
 }
 
-static void FrameHook(bool /*simulating*/)
+static void FrameHook([[maybe_unused]] bool simulating)
 {
-	// Lock g_RequestQueue before checking Empty() to avoid a data race with the libuv worker thread
-	g_RequestQueue.Lock();
-	bool hasPendingRequests = !g_RequestQueue.Empty();
-	g_RequestQueue.Unlock();
+	// Use C++17 std::scoped_lock to safely check g_RequestQueue without a data race
+	bool hasPendingRequests = false;
+	{
+		std::scoped_lock lock(g_RequestQueue);
+		hasPendingRequests = !g_RequestQueue.Empty();
+	}
 
 	if (hasPendingRequests)
 	{
 		uv_async_send(&g_AsyncPerformRequests);
 	}
 
-	// Drain up to MAX_PROCESS completed requests per game tick without holding the queue lock
-	// while executing SourcePawn completion callbacks
+	// Drain up to MAX_PROCESS completed requests per game tick, releasing the lock before plugin callbacks
 	int count = 0;
 	while (count < MAX_PROCESS)
 	{
-		g_CompletedRequestQueue.Lock();
-		if (g_CompletedRequestQueue.Empty())
+		IHTTPContext *context = nullptr;
 		{
-			g_CompletedRequestQueue.Unlock();
-			break;
+			std::scoped_lock lock(g_CompletedRequestQueue);
+			if (g_CompletedRequestQueue.Empty())
+			{
+				break;
+			}
+			context = g_CompletedRequestQueue.Pop();
 		}
-		IHTTPContext *context = g_CompletedRequestQueue.Pop();
-		g_CompletedRequestQueue.Unlock();
 
 		// Execute plugin callback and free context outside the lock so the libuv thread is never blocked
 		context->OnCompleted();
@@ -231,7 +230,6 @@ static void FrameHook(bool /*simulating*/)
 		count++;
 	}
 }
-
 
 bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
 {
@@ -256,28 +254,28 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, bool /*late*/)
 	uv_timer_init(g_Loop, &g_Timeout);
 	uv_async_init(g_Loop, &g_AsyncPerformRequests, &AsyncPerformRequests);
 	uv_async_init(g_Loop, &g_AsyncStopLoop, &AsyncStopLoop);
-	uv_thread_create(&g_Thread, &EventLoop, NULL);
+	uv_thread_create(&g_Thread, &EventLoop, nullptr);
 
 	/* Set up access rights for the 'HTTPRequest' handle type */
 	HandleAccess haHTTPRequest;
-	handlesys->InitAccessDefaults(NULL, &haHTTPRequest);
+	handlesys->InitAccessDefaults(nullptr, &haHTTPRequest);
 	haHTTPRequest.access[HandleAccess_Delete] = 0;
 
 	/* Set up access rights for the 'HTTPResponse' handle type */
 	HandleAccess haHTTPResponse;
-	handlesys->InitAccessDefaults(NULL, &haHTTPResponse);
+	handlesys->InitAccessDefaults(nullptr, &haHTTPResponse);
 	haHTTPResponse.access[HandleAccess_Clone] = HANDLE_RESTRICT_IDENTITY;
 
 	/* Set up access rights for the 'JSON' handle type */
 	HandleAccess haJSON;
-	handlesys->InitAccessDefaults(NULL, &haJSON);
+	handlesys->InitAccessDefaults(nullptr, &haJSON);
 	haJSON.access[HandleAccess_Delete] = 0;
 
-	htHTTPClient = handlesys->CreateType("HTTPClient", &g_HTTPClientHandler, 0, NULL, NULL, myself->GetIdentity(), NULL);
-	htHTTPRequest = handlesys->CreateType("HTTPRequest", &g_HTTPRequestHandler, 0, NULL, &haHTTPRequest, myself->GetIdentity(), NULL);
-	htHTTPResponse = handlesys->CreateType("HTTPResponse", &g_HTTPResponseHandler, 0, NULL, &haHTTPResponse, myself->GetIdentity(), NULL);
-	htJSON = handlesys->CreateType("JSON", &g_JSONHandler, 0, NULL, &haJSON, myself->GetIdentity(), NULL);
-	htJSONObjectKeys = handlesys->CreateType("JSONObjectKeys", &g_JSONObjectKeysHandler, 0, NULL, NULL, myself->GetIdentity(), NULL);
+	htHTTPClient = handlesys->CreateType("HTTPClient", &g_HTTPClientHandler, 0, nullptr, nullptr, myself->GetIdentity(), nullptr);
+	htHTTPRequest = handlesys->CreateType("HTTPRequest", &g_HTTPRequestHandler, 0, nullptr, &haHTTPRequest, myself->GetIdentity(), nullptr);
+	htHTTPResponse = handlesys->CreateType("HTTPResponse", &g_HTTPResponseHandler, 0, nullptr, &haHTTPResponse, myself->GetIdentity(), nullptr);
+	htJSON = handlesys->CreateType("JSON", &g_JSONHandler, 0, nullptr, &haJSON, myself->GetIdentity(), nullptr);
+	htJSONObjectKeys = handlesys->CreateType("JSONObjectKeys", &g_JSONObjectKeysHandler, 0, nullptr, nullptr, myself->GetIdentity(), nullptr);
 
 	smutils->AddGameFrameHook(&FrameHook);
 	smutils->BuildPath(Path_SM, caBundlePath, sizeof(caBundlePath), SM_RIPEXT_CA_BUNDLE_PATH);
@@ -291,37 +289,39 @@ void RipExt::SDK_OnUnload()
 	smutils->RemoveGameFrameHook(&FrameHook);
 
 	// Signal the libuv worker thread to close all handles and exit uv_run() naturally
-	if (g_Loop != NULL)
+	if (g_Loop != nullptr)
 	{
 		uv_async_send(&g_AsyncStopLoop);
 		uv_thread_join(&g_Thread);
 		uv_loop_close(g_Loop);
-		g_Loop = NULL;
+		g_Loop = nullptr;
 	}
 
 	// Clean up libcurl multi handle and global state
-	if (g_Curl != NULL)
+	if (g_Curl != nullptr)
 	{
 		curl_multi_cleanup(g_Curl);
-		g_Curl = NULL;
+		g_Curl = nullptr;
 	}
 	curl_global_cleanup();
 
-	// Drain and free any unstarted requests remaining in g_RequestQueue
-	g_RequestQueue.Lock();
-	while (!g_RequestQueue.Empty())
+	// Drain and free any unstarted requests remaining in g_RequestQueue under a scoped lock
 	{
-		delete g_RequestQueue.Pop();
+		std::scoped_lock lock(g_RequestQueue);
+		while (!g_RequestQueue.Empty())
+		{
+			delete g_RequestQueue.Pop();
+		}
 	}
-	g_RequestQueue.Unlock();
 
-	// Drain and free any finished requests that were not yet delivered to plugins
-	g_CompletedRequestQueue.Lock();
-	while (!g_CompletedRequestQueue.Empty())
+	// Drain and free any finished requests that were not yet delivered to plugins under a scoped lock
 	{
-		delete g_CompletedRequestQueue.Pop();
+		std::scoped_lock lock(g_CompletedRequestQueue);
+		while (!g_CompletedRequestQueue.Empty())
+		{
+			delete g_CompletedRequestQueue.Pop();
+		}
 	}
-	g_CompletedRequestQueue.Unlock();
 
 	// Unregister all extension Handle types
 	handlesys->RemoveType(htHTTPClient, myself->GetIdentity());
@@ -333,34 +333,35 @@ void RipExt::SDK_OnUnload()
 
 void RipExt::AddRequestToQueue(IHTTPContext *context)
 {
-	g_RequestQueue.Lock();
+	// Use C++17 std::scoped_lock for RAII mutex management
+	std::scoped_lock lock(g_RequestQueue);
 	g_RequestQueue.Push(context);
-	g_RequestQueue.Unlock();
 }
 
 // Suppress unused HandleType_t / object parameters in SourceMod handle destruction callbacks
-void HTTPClientHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void HTTPClientHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
-	delete (HTTPClient *)object;
+	delete static_cast<HTTPClient *>(object);
 }
 
-void HTTPRequestHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void HTTPRequestHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
-	delete (HTTPRequest *)object;
+	delete static_cast<HTTPRequest *>(object);
 }
 
-void HTTPResponseHandler::OnHandleDestroy(HandleType_t /*type*/, void * /*object*/)
+void HTTPResponseHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, [[maybe_unused]] void *object)
 {
 	/* Response objects are automatically cleaned up */
 }
 
-void JSONHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void JSONHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
-	json_decref((json_t *)object);
+	json_decref(static_cast<json_t *>(object));
 }
 
-void JSONObjectKeysHandler::OnHandleDestroy(HandleType_t /*type*/, void *object)
+void JSONObjectKeysHandler::OnHandleDestroy([[maybe_unused]] HandleType_t type, void *object)
 {
-	delete (struct JSONObjectKeys *)object;
+	delete static_cast<JSONObjectKeys *>(object);
 }
+
 

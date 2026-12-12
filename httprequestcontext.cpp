@@ -24,7 +24,7 @@
 static size_t ReadRequestBody(void *body, size_t size, size_t nmemb, void *userdata)
 {
 	size_t total = size * nmemb;
-	HTTPRequestContext *context = (HTTPRequestContext *)userdata;
+	auto *context = static_cast<HTTPRequestContext *>(userdata);
 	size_t to_copy = (context->size - context->pos < total) ? context->size - context->pos : total;
 
 	memcpy(body, &(context->body[context->pos]), to_copy);
@@ -33,13 +33,14 @@ static size_t ReadRequestBody(void *body, size_t size, size_t nmemb, void *userd
 	return to_copy;
 }
 
-static size_t WriteResponseBody(void *body, size_t size, size_t nmemb, void *userdata)
+static size_t WriteResponseBody(char *body, size_t size, size_t nmemb, void *userdata)
 {
 	size_t total = size * nmemb;
-	struct HTTPResponse *response = (struct HTTPResponse *)userdata;
+	// Use C++ static_cast and drop redundant C 'struct' tag
+	auto *response = static_cast<HTTPResponse *>(userdata);
 
-	char *temp = (char *)realloc(response->body, response->size + total + 1);
-	if (temp == NULL)
+	char *temp = static_cast<char *>(realloc(response->body, response->size + total + 1));
+	if (temp == nullptr)
 	{
 		return 0;
 	}
@@ -55,66 +56,64 @@ static size_t WriteResponseBody(void *body, size_t size, size_t nmemb, void *use
 static size_t ReceiveResponseHeader(char *buffer, size_t size, size_t nmemb, void *userdata)
 {
 	size_t total = size * nmemb;
-	struct HTTPResponse *response = (struct HTTPResponse *)userdata;
+	// Use C++ static_cast and drop redundant C 'struct' tag
+	auto *response = static_cast<HTTPResponse *>(userdata);
 
-	// Strip trailing CR and LF characters safely without risking size_t underflow
-	size_t len = total;
-	while (len > 0 && (buffer[len - 1] == '\r' || buffer[len - 1] == '\n'))
+	// Use std::string_view to slice the header line and field components without temporary allocations
+	std::string_view line(buffer, total);
+
+	// Strip trailing CR and LF characters safely
+	while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
 	{
-		len--;
+		line.remove_suffix(1);
 	}
 
 	// Ignore empty lines (such as the blank separator line between headers and body)
-	if (len == 0)
+	if (line.empty())
 	{
 		return total;
 	}
 
-	// Construct a bounded std::string directly from the buffer slice to avoid fixed-size stack overflows
-	std::string line(buffer, len);
-
 	// Find the colon delimiter separating the header field name and value
 	size_t colon = line.find(':');
-	if (colon == std::string::npos)
+	if (colon == std::string_view::npos)
 	{
 		return total;
 	}
 
 	// Lowercase the header name for case-insensitive lookup in HTTPHeaderMap
-	std::string name = line.substr(0, colon);
-	for (size_t i = 0; i < name.size(); i++)
+	std::string name(line.substr(0, colon));
+	for (char &ch : name)
 	{
-		name[i] = static_cast<char>(tolower(static_cast<unsigned char>(name[i])));
+		ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
 	}
 
 	// Skip optional leading whitespace (OWS: SP / HTAB) after the colon per RFC 9110
-	size_t valueStart = line.find_first_not_of(" \t", colon + 1);
-	std::string value = (valueStart == std::string::npos) ? "" : line.substr(valueStart);
+	std::string_view valueView = line.substr(colon + 1);
+	size_t valueStart = valueView.find_first_not_of(" \t");
+	std::string value = (valueStart == std::string_view::npos)
+		? std::string()
+		: std::string(valueView.substr(valueStart));
 
 	response->headers.replace(name.c_str(), std::move(value));
 
 	return total;
 }
 
-HTTPRequestContext::HTTPRequestContext(const std::string &method, const std::string &url, json_t *data,
+// Construct member std::strings directly from std::string_view arguments
+HTTPRequestContext::HTTPRequestContext(std::string_view method, std::string_view url, json_t *data,
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 	long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
-	bool useBasicAuth, const std::string &username, const std::string &password)
+	bool useBasicAuth, std::string_view username, std::string_view password)
 	: method(method), url(url), headers(headers), forward(forward), value(value),
-	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout), maxSendSpeed(maxSendSpeed),
-	maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth), username(username), password(password)
+	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout),
+	maxSendSpeed(maxSendSpeed), maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth),
+	username(username), password(password)
 {
-	// Guard curl_easy_cleanup in case this context is destroyed prior to InitCurl()
-	if (curl != NULL)
+	if (data != nullptr)
 	{
-		curl_easy_cleanup(curl);
-		curl = NULL;
-	}
-
-	if (data != NULL)
-	{
-		body = json_dumps(data, 0);
-		size = (body == NULL) ? 0 : strlen(body);
+		body = json_dumps(data, JSON_COMPACT);
+		size = body ? strlen(body) : 0;
 	}
 }
 
@@ -122,7 +121,13 @@ HTTPRequestContext::~HTTPRequestContext()
 {
 	forwards->ReleaseForward(forward);
 
-	curl_easy_cleanup(curl);
+	// Guard curl_easy_cleanup in case this context is destroyed prior to InitCurl()
+	if (curl != nullptr)
+	{
+		curl_easy_cleanup(curl);
+		curl = nullptr;
+	}
+
 	curl_slist_free_all(headers);
 	free(body);
 	free(response.body);
@@ -131,7 +136,7 @@ HTTPRequestContext::~HTTPRequestContext()
 bool HTTPRequestContext::InitCurl()
 {
 	curl = curl_easy_init();
-	if (curl == NULL)
+	if (curl == nullptr)
 	{
 		smutils->LogError(myself, "Could not initialize cURL session.");
 		return false;
@@ -140,18 +145,18 @@ bool HTTPRequestContext::InitCurl()
 	if (method.compare("POST") == 0)
 	{
 		curl_easy_setopt(curl, CURLOPT_POST, 1L);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t) size);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("PUT") == 0)
 	{
 		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
-		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t) size);
+		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("PATCH") == 0)
 	{
 		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
 		curl_easy_setopt(curl, CURLOPT_POST, 1L);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t) size);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("DELETE") == 0)
 	{
@@ -210,8 +215,8 @@ void HTTPRequestContext::OnCompleted()
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);
 
 	HandleError err;
-	HandleSecurity sec(NULL, myself->GetIdentity());
-	Handle_t hndlResponse = handlesys->CreateHandleEx(htHTTPResponse, &response, &sec, NULL, &err);
+	HandleSecurity sec(nullptr, myself->GetIdentity());
+	Handle_t hndlResponse = handlesys->CreateHandleEx(htHTTPResponse, &response, &sec, nullptr, &err);
 	if (hndlResponse == BAD_HANDLE)
 	{
 		smutils->LogError(myself, "Could not create HTTP response handle (error %d)", err);
@@ -221,7 +226,7 @@ void HTTPRequestContext::OnCompleted()
 	forward->PushCell(hndlResponse);
 	forward->PushCell(value);
 	forward->PushString(error);
-	forward->Execute(NULL);
+	forward->Execute(nullptr);
 
 	handlesys->FreeHandle(hndlResponse, &sec);
 	handlesys->FreeHandle(response.hndlData, &sec);

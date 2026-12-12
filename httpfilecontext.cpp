@@ -28,31 +28,33 @@ static size_t IgnoreResponseBody(void * /*body*/, size_t size, size_t nmemb, voi
 	return size * nmemb;
 }
 
-HTTPFileContext::HTTPFileContext(bool isUpload, const std::string &url, const std::string &path,
+// Construct member std::strings directly from std::string_view arguments
+HTTPFileContext::HTTPFileContext(bool isUpload, std::string_view url, std::string_view path,
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 	long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
-	bool useBasicAuth, const std::string &username, const std::string &password)
+	bool useBasicAuth, std::string_view username, std::string_view password)
 	: isUpload(isUpload), url(url), path(path), headers(headers), forward(forward), value(value),
 	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout), maxSendSpeed(maxSendSpeed),
 	maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth), username(username), password(password)
-{}
+{
+}
 
 HTTPFileContext::~HTTPFileContext()
 {
 	forwards->ReleaseForward(forward);
 
 	// Ensure the file handle is always closed even if the context is destroyed before OnCompleted() runs
-	if (file != NULL)
+	if (file != nullptr)
 	{
 		fclose(file);
-		file = NULL;
+		file = nullptr;
 	}
 
 	// Guard curl_easy_cleanup in case this context is destroyed prior to InitCurl()
-	if (curl != NULL)
+	if (curl != nullptr)
 	{
 		curl_easy_cleanup(curl);
-		curl = NULL;
+		curl = nullptr;
 	}
 
 	curl_slist_free_all(headers);
@@ -62,7 +64,7 @@ HTTPFileContext::~HTTPFileContext()
 bool HTTPFileContext::InitCurl()
 {
 	curl = curl_easy_init();
-	if (curl == NULL)
+	if (curl == nullptr)
 	{
 		smutils->LogError(myself, "Could not initialize cURL session.");
 		return false;
@@ -72,7 +74,7 @@ bool HTTPFileContext::InitCurl()
 	smutils->BuildPath(Path_Game, realpath, sizeof(realpath), "%s", path.c_str());
 
 	file = fopen(realpath, isUpload ? "rb" : "wb");
-	if (file == NULL)
+	if (file == nullptr)
 	{
 		smutils->LogError(myself, "Could not open file %s.", path.c_str());
 		return false;
@@ -84,7 +86,7 @@ bool HTTPFileContext::InitCurl()
 		curl_easy_setopt(curl, CURLOPT_READFUNCTION, fread);
 		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &IgnoreResponseBody);
-		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, (curl_off_t) FileSize(file));
+		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(FileSize(file)));
 	}
 	else
 	{
@@ -134,10 +136,10 @@ bool HTTPFileContext::InitCurl()
 void HTTPFileContext::OnCompleted()
 {
 	// Flush and close the file handle before notifying SourcePawn plugins so the file is unlocked on disk
-	if (file != NULL)
+	if (file != nullptr)
 	{
 		fclose(file);
-		file = NULL;
+		file = nullptr;
 	}
 
 	/* Return early if the plugin was unloaded while the thread was running */
@@ -152,7 +154,7 @@ void HTTPFileContext::OnCompleted()
 	forward->PushCell(status);
 	forward->PushCell(value);
 	forward->PushString(error);
-	forward->Execute(NULL);
+	forward->Execute(nullptr);
 }
 
 off_t FileSize(FILE *fd)
