@@ -140,6 +140,11 @@ static cell_t GetRequest(IPluginContext *pContext, const cell_t *params)
 	pContext->LocalToString(params[2], &endpoint);
 
 	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	if (callback == nullptr)
+	{
+		return pContext->ThrowNativeError("Invalid callback function.");
+	}
+
 	cell_t value = params[4];
 
 	client->Request("GET", endpoint, nullptr, callback, value);
@@ -169,7 +174,12 @@ static cell_t PostRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	if (callback == nullptr)
+	{
+		return pContext->ThrowNativeError("Invalid callback function.");
+	}
+
 	cell_t value = params[5];
 
 	client->Request("POST", endpoint, data, callback, value);
@@ -199,7 +209,12 @@ static cell_t PutRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	if (callback == nullptr)
+	{
+		return pContext->ThrowNativeError("Invalid callback function.");
+	}
+
 	cell_t value = params[5];
 
 	client->Request("PUT", endpoint, data, callback, value);
@@ -229,7 +244,12 @@ static cell_t PatchRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	if (callback == nullptr)
+	{
+		return pContext->ThrowNativeError("Invalid callback function.");
+	}
+
 	cell_t value = params[5];
 
 	client->Request("PATCH", endpoint, data, callback, value);
@@ -253,6 +273,11 @@ static cell_t DeleteRequest(IPluginContext *pContext, const cell_t *params)
 	pContext->LocalToString(params[2], &endpoint);
 
 	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	if (callback == nullptr)
+	{
+		return pContext->ThrowNativeError("Invalid callback function.");
+	}
+
 	cell_t value = params[4];
 
 	client->Request("DELETE", endpoint, nullptr, callback, value);
@@ -278,7 +303,12 @@ static cell_t DownloadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	if (callback == nullptr)
+	{
+		return pContext->ThrowNativeError("Invalid callback function.");
+	}
+
 	cell_t value = params[5];
 
 	client->DownloadFile(endpoint, path, callback, value);
@@ -304,7 +334,12 @@ static cell_t UploadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
+	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
+	if (callback == nullptr)
+	{
+		return pContext->ThrowNativeError("Invalid callback function.");
+	}
+
 	cell_t value = params[5];
 
 	client->UploadFile(endpoint, path, callback, value);
@@ -982,6 +1017,13 @@ static cell_t GetResponseData(IPluginContext *pContext, const cell_t *params)
 	/* Return the same handle every time we get the HTTP response data */
 	if (response->hndlData == BAD_HANDLE)
 	{
+		// Guard against empty responses (e.g. HTTP 204 No Content) where response->body is nullptr
+		if (response->body == nullptr || response->body[0] == '\0')
+		{
+			pContext->ThrowNativeError("HTTP response body is empty.");
+			return BAD_HANDLE;
+		}
+
 		json_error_t error;
 		response->data = json_loads(response->body, 0, &error);
 		if (response->data == nullptr)
@@ -994,6 +1036,7 @@ static cell_t GetResponseData(IPluginContext *pContext, const cell_t *params)
 		if (response->hndlData == BAD_HANDLE)
 		{
 			json_decref(response->data);
+			response->data = nullptr;
 
 			pContext->ThrowNativeError("Could not create data handle (error %d)", err);
 			return BAD_HANDLE;
