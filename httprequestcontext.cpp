@@ -166,18 +166,24 @@ bool HTTPRequestContext::InitCurl()
 
 	if (method.compare("POST") == 0)
 	{
+		// Pass pre-serialized body directly via CURLOPT_POSTFIELDS to avoid read-callback overhead
 		curl_easy_setopt(curl, CURLOPT_POST, 1L);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
 		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("PUT") == 0)
 	{
 		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
 		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(size));
+		curl_easy_setopt(curl, CURLOPT_READDATA, this);
+		curl_easy_setopt(curl, CURLOPT_READFUNCTION, &ReadRequestBody);
 	}
 	else if (method.compare("PATCH") == 0)
 	{
+		// Pass pre-serialized body directly via CURLOPT_POSTFIELDS for PATCH requests as well
 		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
 		curl_easy_setopt(curl, CURLOPT_POST, 1L);
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
 		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
 	}
 	else if (method.compare("DELETE") == 0)
@@ -189,6 +195,9 @@ bool HTTPRequestContext::InitCurl()
 	{
 		curl_easy_setopt(curl, CURLOPT_SHARE, g_CurlShare);
 	}
+	// Cache DNS entries for 5 minutes and shuffle multi-A/AAAA records across CDN endpoints
+	curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, 300L);
+	curl_easy_setopt(curl, CURLOPT_DNS_SHUFFLE_ADDRESSES, 1L);
 
 	curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
 	// Use a 64 KiB receive buffer to reduce write-callback frequency on larger responses
@@ -208,8 +217,6 @@ bool HTTPRequestContext::InitCurl()
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
 	curl_easy_setopt(curl, CURLOPT_PRIVATE, this);
-	curl_easy_setopt(curl, CURLOPT_READDATA, this);
-	curl_easy_setopt(curl, CURLOPT_READFUNCTION, &ReadRequestBody);
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout);
 	curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, SM_RIPEXT_USER_AGENT);
