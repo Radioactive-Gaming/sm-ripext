@@ -6,6 +6,12 @@ set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Hide all symbols by default across static libraries and extension targets to prevent
+# runtime dynamic linker collisions with SourceMod, Metamod, or other extensions
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+
 # Paths to SourceMod and Metamod:Source (override via -DSM_ROOT=... -DMMS_ROOT=...)
 set(SM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../sourcemod" CACHE PATH "Path to SourceMod source tree")
 set(MMS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../metamod-source" CACHE PATH "Path to Metamod:Source tree")
@@ -612,6 +618,8 @@ target_link_libraries(rip.ext PRIVATE
 
 if(UNIX AND NOT APPLE)
   target_link_libraries(rip.ext PRIVATE rt pthread dl)
+  # Strip global symbol exports from all statically linked archives (libcurl, mbedtls, libuv, nghttp2, jansson, zlib)
+  target_link_options(rip.ext PRIVATE "-Wl,--exclude-libs,ALL")
 elseif(APPLE)
   target_link_libraries(rip.ext PRIVATE "-framework CoreFoundation" "-framework SystemConfiguration")
 elseif(WIN32)
