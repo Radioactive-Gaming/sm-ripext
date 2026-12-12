@@ -75,25 +75,38 @@ void HTTPRequest::PostForm(IChangeableForward *forward, cell_t value)
 const std::string HTTPRequest::BuildURL() const
 {
 	std::string url(this->url);
-	url.append(query);
+
+	// If the base URL already contains a query string ('?'), replace the leading '?' in query with '&'
+	if (!query.empty())
+	{
+		if (url.find('?') != std::string::npos)
+		{
+			url.push_back('&');
+			url.append(query, 1, std::string::npos);
+		}
+		else
+		{
+			url.append(query);
+		}
+	}
 
 	return url;
 }
 
 void HTTPRequest::AppendQueryParam(const char *name, const char *value)
 {
-	CURL *curl = curl_easy_init();
-	if (curl == NULL)
+	if (name == NULL || value == NULL)
 	{
 		return;
 	}
 
-	char *escapedName = curl_easy_escape(curl, name, 0);
-	char *escapedValue = curl_easy_escape(curl, value, 0);
+	// curl_easy_escape accepts NULL for the CURL* handle, avoiding full session allocation per parameter
+	char *escapedName = curl_easy_escape(NULL, name, 0);
+	char *escapedValue = curl_easy_escape(NULL, value, 0);
 
 	if (escapedName != NULL && escapedValue != NULL)
 	{
-		query.append(query.size() == 0 ? "?" : "&");
+		query.append(query.empty() ? "?" : "&");
 		query.append(escapedName);
 		query.append("=");
 		query.append(escapedValue);
@@ -101,23 +114,22 @@ void HTTPRequest::AppendQueryParam(const char *name, const char *value)
 
 	curl_free(escapedName);
 	curl_free(escapedValue);
-	curl_easy_cleanup(curl);
 }
 
 void HTTPRequest::AppendFormParam(const char *name, const char *value)
 {
-	CURL *curl = curl_easy_init();
-	if (curl == NULL)
+	if (name == NULL || value == NULL)
 	{
 		return;
 	}
 
-	char *escapedName = curl_easy_escape(curl, name, 0);
-	char *escapedValue = curl_easy_escape(curl, value, 0);
+	// curl_easy_escape accepts NULL for the CURL* handle, avoiding full session allocation per parameter
+	char *escapedName = curl_easy_escape(NULL, name, 0);
+	char *escapedValue = curl_easy_escape(NULL, value, 0);
 
 	if (escapedName != NULL && escapedValue != NULL)
 	{
-		formData.append(formData.size() == 0 ? "" : "&");
+		formData.append(formData.empty() ? "" : "&");
 		formData.append(escapedName);
 		formData.append("=");
 		formData.append(escapedValue);
@@ -125,7 +137,6 @@ void HTTPRequest::AppendFormParam(const char *name, const char *value)
 
 	curl_free(escapedName);
 	curl_free(escapedValue);
-	curl_easy_cleanup(curl);
 }
 
 struct curl_slist *HTTPRequest::BuildHeaders()

@@ -26,8 +26,28 @@
 const std::string HTTPClient::BuildURL(const std::string &endpoint) const
 {
 	std::string url(this->baseURL);
-	url.append("/");
-	url.append(endpoint);
+
+	// Avoid duplicate slashes when baseURL ends with '/' or endpoint starts with '/',
+	// and avoid appending a trailing slash when endpoint is empty
+	if (!endpoint.empty())
+	{
+		bool baseEndsWithSlash = !url.empty() && url.back() == '/';
+		bool endpointStartsWithSlash = endpoint.front() == '/';
+
+		if (baseEndsWithSlash && endpointStartsWithSlash)
+		{
+			url.append(endpoint, 1, std::string::npos);
+		}
+		else if (!baseEndsWithSlash && !endpointStartsWithSlash)
+		{
+			url.push_back('/');
+			url.append(endpoint);
+		}
+		else
+		{
+			url.append(endpoint);
+		}
+	}
 
 	return url;
 }
