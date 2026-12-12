@@ -151,6 +151,8 @@ HTTPRequestContext::~HTTPRequestContext()
 	}
 
 	curl_slist_free_all(headers);
+	// Zero-wipe serialized JSON payloads (which may contain API keys or tokens) before freeing
+	SecureClearBuffer(body, size);
 	free(body);
 	free(response.body);
 	SecureClearString(password);

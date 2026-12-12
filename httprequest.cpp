@@ -181,6 +181,7 @@ const std::string &HTTPRequest::GetPassword() const
 
 void HTTPRequest::SetBasicAuth(const char *username, const char *password)
 {
+	SecureClearString(this->password);
 	this->useBasicAuth = true;
 	this->username = username;
 	this->password = password;
