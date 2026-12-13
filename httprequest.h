@@ -37,9 +37,8 @@ public:
 	void PostForm(IChangeableForward *forward, cell_t value);
 
 	const std::string BuildURL() const;
-	void AppendQueryParam(const char *name, const char *value);
-
-	void AppendFormParam(const char *name, const char *value);
+	void AppendFormParam(std::string_view name, std::string_view value);
+	void AppendQueryParam(std::string_view name, std::string_view value);
 
 	struct curl_slist *BuildHeaders();
 	void SetHeader(const char *name, const char *value);

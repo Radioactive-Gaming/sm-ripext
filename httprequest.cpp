@@ -98,46 +98,55 @@ const std::string HTTPRequest::BuildURL() const
 	return url;
 }
 
-void HTTPRequest::AppendQueryParam(const char *name, const char *value)
+void HTTPRequest::AppendQueryParam(std::string_view name, std::string_view value)
 {
-	if (name == nullptr || value == nullptr)
+	if (name.empty())
 	{
 		return;
 	}
 
-	// curl_easy_escape accepts nullptr for the CURL* handle, avoiding full session allocation per parameter
-	char *escapedName = curl_easy_escape(nullptr, name, 0);
-	char *escapedValue = curl_easy_escape(nullptr, value, 0);
+	// Pass exact string_view lengths so libcurl does not run strlen() again
+	char *escapedName = curl_easy_escape(nullptr, name.data(), static_cast<int>(name.size()));
+	char *escapedValue = curl_easy_escape(nullptr, value.data(), static_cast<int>(value.size()));
 
 	if (escapedName != nullptr && escapedValue != nullptr)
 	{
-		query.append(query.empty() ? "?" : "&");
-		query.append(escapedName);
-		query.append("=");
-		query.append(escapedValue);
+		size_t nameLen = strlen(escapedName);
+		size_t valLen = strlen(escapedValue);
+		query.reserve(query.size() + 1 + nameLen + 1 + valLen);
+		query.push_back(query.empty() ? '?' : '&');
+		query.append(escapedName, nameLen);
+		query.push_back('=');
+		query.append(escapedValue, valLen);
 	}
 
 	curl_free(escapedName);
 	curl_free(escapedValue);
 }
 
-void HTTPRequest::AppendFormParam(const char *name, const char *value)
+void HTTPRequest::AppendFormParam(std::string_view name, std::string_view value)
 {
-	if (name == nullptr || value == nullptr)
+	if (name.empty())
 	{
 		return;
 	}
 
-	// curl_easy_escape accepts nullptr for the CURL* handle, avoiding full session allocation per parameter
-	char *escapedName = curl_easy_escape(nullptr, name, 0);
-	char *escapedValue = curl_easy_escape(nullptr, value, 0);
+	// Pass exact string_view lengths so libcurl does not run strlen() again
+	char *escapedName = curl_easy_escape(nullptr, name.data(), static_cast<int>(name.size()));
+	char *escapedValue = curl_easy_escape(nullptr, value.data(), static_cast<int>(value.size()));
 
 	if (escapedName != nullptr && escapedValue != nullptr)
 	{
-		formData.append(formData.empty() ? "" : "&");
-		formData.append(escapedName);
-		formData.append("=");
-		formData.append(escapedValue);
+		size_t nameLen = strlen(escapedName);
+		size_t valLen = strlen(escapedValue);
+		formData.reserve(formData.size() + (formData.empty() ? 0 : 1) + nameLen + 1 + valLen);
+		if (!formData.empty())
+		{
+			formData.push_back('&');
+		}
+		formData.append(escapedName, nameLen);
+		formData.push_back('=');
+		formData.append(escapedValue, valLen);
 	}
 
 	curl_free(escapedName);
@@ -168,6 +177,8 @@ void HTTPRequest::SetHeader(const char *name, const char *value)
 	if (existing.found())
 	{
 		SecureClearString(existing->value);
+		existing->value.assign(value);
+		return;
 	}
 
 	std::string vstr(value);

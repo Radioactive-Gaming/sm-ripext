@@ -118,14 +118,16 @@ void HTTPClient::UploadFile(const char *endpoint, const char *path, IChangeableF
 
 void HTTPClient::SetHeader(const char *name, const char *value)
 {
-	HTTPHeaderMap::Result existing = this->headers.find(name);
+	HTTPHeaderMap::Result existing = headers.find(name);
 	if (existing.found())
 	{
 		SecureClearString(existing->value);
+		existing->value.assign(value);
+		return;
 	}
 
 	std::string vstr(value);
-	this->headers.replace(name, std::move(vstr));
+	headers.replace(name, std::move(vstr));
 }
 
 int HTTPClient::GetConnectTimeout() const

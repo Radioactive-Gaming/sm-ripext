@@ -189,6 +189,8 @@ bool HTTPFormContext::InitCurl()
 	curl_easy_setopt(curl, CURLOPT_MAXREDIRS, maxRedirects);
 	curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(curl, CURLOPT_PIPEWAIT, 1L);
+	// Disable Nagle's algorithm to avoid 40-200ms Delayed-ACK latency on small form payloads
+	curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
 	// Enable TCP keep-alive probes so NAT/firewall-dropped pooled connections are detected promptly
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 	curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);

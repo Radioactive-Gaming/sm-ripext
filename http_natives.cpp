@@ -667,9 +667,10 @@ static cell_t AppendRequestFormParam(IPluginContext *pContext, const cell_t *par
 	}
 
 	char value[8192];
+	size_t valueLen = 0;
 	{
 		DetectExceptions eh(pContext);
-		smutils->FormatString(value, sizeof(value), pContext, params, 3);
+		valueLen = smutils->FormatString(value, sizeof(value), pContext, params, 3);
 
 		if (eh.HasException())
 		{
@@ -677,7 +678,7 @@ static cell_t AppendRequestFormParam(IPluginContext *pContext, const cell_t *par
 		}
 	}
 
-	request->AppendFormParam(name, value);
+	request->AppendFormParam(name, std::string_view(value, valueLen));
 
 	return 1;
 }
@@ -699,9 +700,10 @@ static cell_t AppendRequestQueryParam(IPluginContext *pContext, const cell_t *pa
 	}
 
 	char value[8192];
+	size_t valueLen = 0;
 	{
 		DetectExceptions eh(pContext);
-		smutils->FormatString(value, sizeof(value), pContext, params, 3);
+		valueLen = smutils->FormatString(value, sizeof(value), pContext, params, 3);
 
 		if (eh.HasException())
 		{
@@ -709,7 +711,7 @@ static cell_t AppendRequestQueryParam(IPluginContext *pContext, const cell_t *pa
 		}
 	}
 
-	request->AppendQueryParam(name, value);
+	request->AppendQueryParam(name, std::string_view(value, valueLen));
 
 	return 1;
 }
@@ -1145,15 +1147,15 @@ static cell_t GetResponseData(IPluginContext *pContext, const cell_t *params)
 	/* Return the same handle every time we get the HTTP response data */
 	if (response->hndlData == BAD_HANDLE)
 	{
-		// Guard against empty responses (e.g. HTTP 204 No Content) where response->body is nullptr
-		if (response->body == nullptr || response->body[0] == '\0')
+		// Guard against empty responses (e.g. HTTP 204 No Content) where response->body is nullptr or empty
+		if (response->body == nullptr || response->size == 0)
 		{
 			pContext->ThrowNativeError("HTTP response body is empty.");
 			return BAD_HANDLE;
 		}
 
 		json_error_t error;
-		response->data = json_loads(response->body, 0, &error);
+		response->data = json_loadb(response->body, response->size, 0, &error);
 		if (response->data == nullptr)
 		{
 			pContext->ThrowNativeError("Invalid JSON in line %d, column %d: %s", error.line, error.column, error.text);
