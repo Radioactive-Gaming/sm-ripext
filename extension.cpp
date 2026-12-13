@@ -25,6 +25,7 @@
 #include "queue.h"
 #include <atomic>
 #include <mutex>
+#include <unordered_set>
 
 // Limit the max processing request per tick
 constexpr int MAX_PROCESS = 10;
@@ -50,6 +51,8 @@ uv_timer_t g_Timeout;
 
 uv_async_t g_AsyncPerformRequests;
 uv_async_t g_AsyncStopLoop;
+
+std::unordered_set<IHTTPContext *> g_ActiveContexts;
 
 HTTPClientHandler	g_HTTPClientHandler;
 HandleType_t		htHTTPClient;
@@ -83,6 +86,7 @@ static void CheckCompletedRequests()
 
 		IHTTPContext *context = nullptr;
 		curl_easy_getinfo(curl, CURLINFO_PRIVATE, &context);
+		g_ActiveContexts.erase(context);
 
 		// Use C++17 std::scoped_lock for RAII mutex management and publish count atomically
 		{
@@ -194,6 +198,7 @@ static void AsyncPerformRequests([[maybe_unused]] uv_async_t *handle)
 		g_PendingRequestCount.fetch_sub(1, std::memory_order_relaxed);
 		if (context->InitCurl())
 		{
+			g_ActiveContexts.insert(context);
 			curl_multi_add_handle(g_Curl, context->curl);
 		}
 		else
@@ -205,6 +210,20 @@ static void AsyncPerformRequests([[maybe_unused]] uv_async_t *handle)
 
 static void AsyncStopLoop(uv_async_t * /*handle*/)
 {
+	// Remove active easy handles from g_Curl so CurlContext poll handles close immediately,
+	// and hand cancelled contexts back to g_CompletedRequestQueue so their destructors and
+	// forwards->ReleaseForward() execute safely on the SourceMod main thread in SDK_OnUnload()
+	if (!g_ActiveContexts.empty())
+	{
+		std::scoped_lock lock(g_CompletedRequestQueue);
+		for (IHTTPContext *context : g_ActiveContexts)
+		{
+			curl_multi_remove_handle(g_Curl, context->curl);
+			g_CompletedRequestQueue.Push(context);
+		}
+		g_ActiveContexts.clear();
+	}
+
 	// Stop the timeout timer and close all persistent libuv handles so uv_run() can exit cleanly
 	// once all close callbacks have completed (preventing UV_EBUSY in uv_loop_close)
 	uv_timer_stop(&g_Timeout);
@@ -325,6 +344,32 @@ bool RipExt::SDK_OnLoad(char *error, size_t maxlength, [[maybe_unused]] bool lat
 	htHTTPResponse = handlesys->CreateType("HTTPResponse", &g_HTTPResponseHandler, 0, nullptr, &haHTTPResponse, myself->GetIdentity(), nullptr);
 	htJSON = handlesys->CreateType("JSON", &g_JSONHandler, 0, nullptr, &haJSON, myself->GetIdentity(), nullptr);
 	htJSONObjectKeys = handlesys->CreateType("JSONObjectKeys", &g_JSONObjectKeysHandler, 0, nullptr, nullptr, myself->GetIdentity(), nullptr);
+
+	if (htHTTPClient == 0 || htHTTPRequest == 0 || htHTTPResponse == 0 || htJSON == 0 || htJSONObjectKeys == 0)
+	{
+		if (htHTTPClient != 0) handlesys->RemoveType(htHTTPClient, myself->GetIdentity());
+		if (htHTTPRequest != 0) handlesys->RemoveType(htHTTPRequest, myself->GetIdentity());
+		if (htHTTPResponse != 0) handlesys->RemoveType(htHTTPResponse, myself->GetIdentity());
+		if (htJSON != 0) handlesys->RemoveType(htJSON, myself->GetIdentity());
+		if (htJSONObjectKeys != 0) handlesys->RemoveType(htJSONObjectKeys, myself->GetIdentity());
+
+		uv_async_send(&g_AsyncStopLoop);
+		uv_thread_join(&g_Thread);
+		uv_loop_close(g_Loop);
+		g_Loop = nullptr;
+
+		curl_multi_cleanup(g_Curl);
+		g_Curl = nullptr;
+		if (g_CurlShare != nullptr)
+		{
+			curl_share_cleanup(g_CurlShare);
+			g_CurlShare = nullptr;
+		}
+		curl_global_cleanup();
+
+		smutils->Format(error, maxlength, "Could not create extension handle types.");
+		return false;
+	}
 
 	smutils->AddGameFrameHook(&FrameHook);
 	smutils->BuildPath(Path_SM, caBundlePath, sizeof(caBundlePath), SM_RIPEXT_CA_BUNDLE_PATH);

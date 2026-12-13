@@ -91,11 +91,24 @@ bool HTTPFileContext::InitCurl()
 
 	if (isUpload)
 	{
+#if defined _WIN32
+		struct _stat64 fileStat;
+		int statRes = _fstat64(_fileno(file), &fileStat);
+#else
+		struct stat fileStat;
+		int statRes = fstat(fileno(file), &fileStat);
+#endif
+		if (statRes != 0 || (fileStat.st_mode & S_IFMT) != S_IFREG || fileStat.st_size < 0)
+		{
+			smutils->LogError(myself, "Upload path is not a valid regular file: %s", path.c_str());
+			return false;
+		}
+
 		curl_easy_setopt(curl, CURLOPT_READDATA, file);
 		curl_easy_setopt(curl, CURLOPT_READFUNCTION, fread);
 		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &IgnoreResponseBody);
-		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(FileSize(file)));
+		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(fileStat.st_size));
 	}
 	else
 	{

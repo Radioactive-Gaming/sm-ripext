@@ -231,15 +231,15 @@ static cell_t GetRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid endpoint URL.");
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
-	if (callback == nullptr)
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
+	if (forward == nullptr)
 	{
-		return pContext->ThrowNativeError("Invalid callback function.");
+		return 0;
 	}
 
 	cell_t value = params[4];
 
-	client->Request("GET", endpoint, nullptr, callback, value);
+	client->Request("GET", endpoint, nullptr, forward, value);
 
 	return 1;
 }
@@ -270,15 +270,15 @@ static cell_t PostRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
-	if (callback == nullptr)
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[4]);
+	if (forward == nullptr)
 	{
-		return pContext->ThrowNativeError("Invalid callback function.");
+		return 0;
 	}
 
 	cell_t value = params[5];
 
-	client->Request("POST", endpoint, data, callback, value);
+	client->Request("POST", endpoint, data, forward, value);
 
 	return 1;
 }
@@ -309,15 +309,15 @@ static cell_t PutRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
-	if (callback == nullptr)
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[4]);
+	if (forward == nullptr)
 	{
-		return pContext->ThrowNativeError("Invalid callback function.");
+		return 0;
 	}
 
 	cell_t value = params[5];
 
-	client->Request("PUT", endpoint, data, callback, value);
+	client->Request("PUT", endpoint, data, forward, value);
 
 	return 1;
 }
@@ -348,15 +348,15 @@ static cell_t PatchRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid data handle %x (error %d)", hndlData, err);
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
-	if (callback == nullptr)
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[4]);
+	if (forward == nullptr)
 	{
-		return pContext->ThrowNativeError("Invalid callback function.");
+		return 0;
 	}
 
 	cell_t value = params[5];
 
-	client->Request("PATCH", endpoint, data, callback, value);
+	client->Request("PATCH", endpoint, data, forward, value);
 
 	return 1;
 }
@@ -380,15 +380,15 @@ static cell_t DeleteRequest(IPluginContext *pContext, const cell_t *params)
 		return pContext->ThrowNativeError("Invalid endpoint URL.");
 	}
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[3]);
-	if (callback == nullptr)
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[3]);
+	if (forward == nullptr)
 	{
-		return pContext->ThrowNativeError("Invalid callback function.");
+		return 0;
 	}
 
 	cell_t value = params[4];
 
-	client->Request("DELETE", endpoint, nullptr, callback, value);
+	client->Request("DELETE", endpoint, nullptr, forward, value);
 
 	return 1;
 }
@@ -415,15 +415,15 @@ static cell_t DownloadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
-	if (callback == nullptr)
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[4]);
+	if (forward == nullptr)
 	{
-		return pContext->ThrowNativeError("Invalid callback function.");
+		return 0;
 	}
 
 	cell_t value = params[5];
 
-	client->DownloadFile(endpoint, path, callback, value);
+	client->DownloadFile(endpoint, path, forward, value);
 
 	return 1;
 }
@@ -450,15 +450,15 @@ static cell_t UploadFile(IPluginContext *pContext, const cell_t *params)
 	char *path;
 	pContext->LocalToString(params[3], &path);
 
-	IPluginFunction *callback = pContext->GetFunctionById(params[4]);
-	if (callback == nullptr)
+	IChangeableForward *forward = CreateCompletionForward(pContext, params[4]);
+	if (forward == nullptr)
 	{
-		return pContext->ThrowNativeError("Invalid callback function.");
+		return 0;
 	}
 
 	cell_t value = params[5];
 
-	client->UploadFile(endpoint, path, callback, value);
+	client->UploadFile(endpoint, path, forward, value);
 
 	return 1;
 }
