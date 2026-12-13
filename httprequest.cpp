@@ -98,32 +98,6 @@ const std::string HTTPRequest::BuildURL() const
 	return url;
 }
 
-void HTTPRequest::AppendQueryParam(std::string_view name, std::string_view value)
-{
-	if (name.empty())
-	{
-		return;
-	}
-
-	// Pass exact string_view lengths so libcurl does not run strlen() again
-	char *escapedName = curl_easy_escape(nullptr, name.data(), static_cast<int>(name.size()));
-	char *escapedValue = curl_easy_escape(nullptr, value.data(), static_cast<int>(value.size()));
-
-	if (escapedName != nullptr && escapedValue != nullptr)
-	{
-		size_t nameLen = strlen(escapedName);
-		size_t valLen = strlen(escapedValue);
-		query.reserve(query.size() + 1 + nameLen + 1 + valLen);
-		query.push_back(query.empty() ? '?' : '&');
-		query.append(escapedName, nameLen);
-		query.push_back('=');
-		query.append(escapedValue, valLen);
-	}
-
-	curl_free(escapedName);
-	curl_free(escapedValue);
-}
-
 void HTTPRequest::AppendFormParam(std::string_view name, std::string_view value)
 {
 	if (name.empty())
@@ -147,6 +121,32 @@ void HTTPRequest::AppendFormParam(std::string_view name, std::string_view value)
 		formData.append(escapedName, nameLen);
 		formData.push_back('=');
 		formData.append(escapedValue, valLen);
+	}
+
+	curl_free(escapedName);
+	curl_free(escapedValue);
+}
+
+void HTTPRequest::AppendQueryParam(std::string_view name, std::string_view value)
+{
+	if (name.empty())
+	{
+		return;
+	}
+
+	// Pass exact string_view lengths so libcurl does not run strlen() again
+	char *escapedName = curl_easy_escape(nullptr, name.data(), static_cast<int>(name.size()));
+	char *escapedValue = curl_easy_escape(nullptr, value.data(), static_cast<int>(value.size()));
+
+	if (escapedName != nullptr && escapedValue != nullptr)
+	{
+		size_t nameLen = strlen(escapedName);
+		size_t valLen = strlen(escapedValue);
+		query.reserve(query.size() + 1 + nameLen + 1 + valLen);
+		query.push_back(query.empty() ? '?' : '&');
+		query.append(escapedName, nameLen);
+		query.push_back('=');
+		query.append(escapedValue, valLen);
 	}
 
 	curl_free(escapedName);

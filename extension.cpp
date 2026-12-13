@@ -45,7 +45,7 @@ std::atomic<bool> g_PerformScheduled{false};
 
 CURLM *g_Curl = nullptr;
 CURLSH *g_CurlShare = nullptr;
-uv_loop_t *g_Loop;
+uv_loop_t *g_Loop = nullptr;
 uv_thread_t g_Thread;
 uv_timer_t g_Timeout;
 
