@@ -34,7 +34,7 @@ public:
 
 	struct curl_slist *BuildHeaders(const char *acceptTypes, const char *contentType);
 
-	void Request(const char *method, const char *endpoint, json_t *data, IChangeableForward *forward, cell_t value);
+	void Request(HTTPMethod method, const char *endpoint, json_t *data, IChangeableForward *forward, cell_t value);
 	void DownloadFile(const char *endpoint, const char *path, IChangeableForward *forward, cell_t value);
 	void UploadFile(const char *endpoint, const char *path, IChangeableForward *forward, cell_t value);
 

@@ -29,14 +29,13 @@ class HTTPRequestContext : public IHTTPContext
 {
 public:
     // Accept std::string_view parameters to avoid unnecessary string copies on construction
-    HTTPRequestContext(std::string_view method, std::string_view url, json_t *data,
+    HTTPRequestContext(HTTPMethod method, std::string_view url, json_t *data,
         struct curl_slist *headers, IChangeableForward *forward, cell_t value,
         long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
         bool useBasicAuth, std::string_view username, std::string_view password);
     ~HTTPRequestContext();
 
 public: // IHTTPContext
-    // Explicitly mark overrides so signature mismatches are caught at compile time
     bool InitCurl() override;
     void OnCompleted() override;
 
@@ -47,7 +46,6 @@ public: // IHTTPContext
 private:
     struct HTTPResponse response;
 
-    const std::string method;
     const std::string url;
     std::string username;
     std::string password;
@@ -59,6 +57,7 @@ private:
     curl_off_t maxSendSpeed;
     curl_off_t maxRecvSpeed;
     cell_t value;
+    HTTPMethod method;
     bool useBasicAuth;
     char error[CURL_ERROR_SIZE] = {'\0'};
 };

@@ -31,7 +31,7 @@ public:
 	HTTPRequest(std::string_view url);
 	~HTTPRequest();
 
-	void Perform(const char *method, json_t *data, IChangeableForward *forward, cell_t value);
+	void Perform(HTTPMethod method, json_t *data, IChangeableForward *forward, cell_t value);
 	void DownloadFile(const char *path, IChangeableForward *forward, cell_t value);
 	void UploadFile(const char *path, IChangeableForward *forward, cell_t value);
 	void PostForm(IChangeableForward *forward, cell_t value);
