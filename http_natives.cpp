@@ -667,9 +667,10 @@ static cell_t AppendRequestFormParam(IPluginContext *pContext, const cell_t *par
 	}
 
 	char value[8192];
+	size_t valueLen = 0;
 	{
 		DetectExceptions eh(pContext);
-		smutils->FormatString(value, sizeof(value), pContext, params, 3);
+		valueLen = smutils->FormatString(value, sizeof(value), pContext, params, 3);
 
 		if (eh.HasException())
 		{
@@ -677,7 +678,7 @@ static cell_t AppendRequestFormParam(IPluginContext *pContext, const cell_t *par
 		}
 	}
 
-	request->AppendFormParam(name, value);
+	request->AppendFormParam(name, std::string_view(value, valueLen));
 
 	return 1;
 }
@@ -699,9 +700,10 @@ static cell_t AppendRequestQueryParam(IPluginContext *pContext, const cell_t *pa
 	}
 
 	char value[8192];
+	size_t valueLen = 0;
 	{
 		DetectExceptions eh(pContext);
-		smutils->FormatString(value, sizeof(value), pContext, params, 3);
+		valueLen = smutils->FormatString(value, sizeof(value), pContext, params, 3);
 
 		if (eh.HasException())
 		{
@@ -709,7 +711,7 @@ static cell_t AppendRequestQueryParam(IPluginContext *pContext, const cell_t *pa
 		}
 	}
 
-	request->AppendQueryParam(name, value);
+	request->AppendQueryParam(name, std::string_view(value, valueLen));
 
 	return 1;
 }
