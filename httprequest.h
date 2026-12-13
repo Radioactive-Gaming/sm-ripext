@@ -68,7 +68,6 @@ private:
 	std::string query;
 	std::string formData;
 	HTTPHeaderMap headers;
-	bool useBasicAuth = false;
 	std::string username;
 	std::string password;
 	int connectTimeout = 10;
@@ -76,6 +75,7 @@ private:
 	int maxRecvSpeed = 0;
 	int maxSendSpeed = 0;
 	int timeout = 30;
+	bool useBasicAuth = false;
 };
 
 #endif // SM_RIPEXT_HTTPREQUEST_H_

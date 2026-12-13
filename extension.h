@@ -371,31 +371,31 @@ public:
 	bool hasCaBundle = false;
 };
 
-class HTTPClientHandler : public IHandleTypeDispatch
+class HTTPClientHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class HTTPRequestHandler : public IHandleTypeDispatch
+class HTTPRequestHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class HTTPResponseHandler : public IHandleTypeDispatch
+class HTTPResponseHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class JSONHandler : public IHandleTypeDispatch
+class JSONHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class JSONObjectKeysHandler : public IHandleTypeDispatch
+class JSONObjectKeysHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);

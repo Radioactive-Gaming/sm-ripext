@@ -127,15 +127,16 @@ HTTPRequestContext::HTTPRequestContext(std::string_view method, std::string_view
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 	long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
 	bool useBasicAuth, std::string_view username, std::string_view password)
-	: method(method), url(url), headers(headers), forward(forward), value(value),
+	: method(method), url(url), username(username), password(password),
+	headers(headers), forward(forward),
 	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout),
-	maxSendSpeed(maxSendSpeed), maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth),
-	username(username), password(password)
+	maxSendSpeed(maxSendSpeed), maxRecvSpeed(maxRecvSpeed),
+	value(value), useBasicAuth(useBasicAuth)
 {
 	if (data != nullptr)
 	{
 		body = json_dumps(data, JSON_COMPACT);
-		size = body ? strlen(body) : 0;
+		size = (body != nullptr) ? strlen(body) : 0;
 	}
 }
 

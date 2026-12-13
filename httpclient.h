@@ -59,10 +59,10 @@ private:
 	const std::string baseURL;
 	HTTPHeaderMap headers;
 	int connectTimeout = 10;
-	bool followLocation = true;
 	int timeout = 30;
 	int maxRecvSpeed = 0;
 	int maxSendSpeed = 0;
+	bool followLocation = true;
 };
 
 #endif // SM_RIPEXT_HTTPCLIENT_H_

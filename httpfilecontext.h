@@ -42,23 +42,22 @@ public: // IHTTPContext
 	void OnCompleted() override;
 
 private:
-	FILE *file = nullptr;
-
-	bool isUpload;
 	const std::string url;
 	const std::string path;
+	std::string username;
+	std::string password;
+	FILE *file = nullptr;
 	struct curl_slist *headers;
 	IChangeableForward *forward;
-	cell_t value;
-	char error[CURL_ERROR_SIZE] = {'\0'};
 	long connectTimeout;
 	long maxRedirects;
 	long timeout;
 	curl_off_t maxSendSpeed;
 	curl_off_t maxRecvSpeed;
+	cell_t value;
+	bool isUpload;
 	bool useBasicAuth;
-	std::string username;
-	std::string password;
+	char error[CURL_ERROR_SIZE] = {'\0'};
 };
 
 #endif // SM_RIPEXT_HTTPFILECONTEXT_H_

@@ -33,11 +33,12 @@ HTTPFileContext::HTTPFileContext(bool isUpload, std::string_view url, std::strin
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 	long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
 	bool useBasicAuth, std::string_view username, std::string_view password)
-	: isUpload(isUpload), url(url), path(path), headers(headers), forward(forward), value(value),
-	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout), maxSendSpeed(maxSendSpeed),
-	maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth), username(username), password(password)
-{
-}
+	: url(url), path(path), username(username), password(password),
+	headers(headers), forward(forward),
+	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout),
+	maxSendSpeed(maxSendSpeed), maxRecvSpeed(maxRecvSpeed),
+	value(value), isUpload(isUpload), useBasicAuth(useBasicAuth)
+{}
 
 HTTPFileContext::~HTTPFileContext()
 {
