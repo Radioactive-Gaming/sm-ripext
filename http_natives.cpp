@@ -1147,15 +1147,15 @@ static cell_t GetResponseData(IPluginContext *pContext, const cell_t *params)
 	/* Return the same handle every time we get the HTTP response data */
 	if (response->hndlData == BAD_HANDLE)
 	{
-		// Guard against empty responses (e.g. HTTP 204 No Content) where response->body is nullptr
-		if (response->body == nullptr || response->body[0] == '\0')
+		// Guard against empty responses (e.g. HTTP 204 No Content) where response->body is nullptr or empty
+		if (response->body == nullptr || response->size == 0)
 		{
 			pContext->ThrowNativeError("HTTP response body is empty.");
 			return BAD_HANDLE;
 		}
 
 		json_error_t error;
-		response->data = json_loads(response->body, 0, &error);
+		response->data = json_loadb(response->body, response->size, 0, &error);
 		if (response->data == nullptr)
 		{
 			pContext->ThrowNativeError("Invalid JSON in line %d, column %d: %s", error.line, error.column, error.text);
