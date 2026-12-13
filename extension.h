@@ -22,16 +22,19 @@
 #ifndef _INCLUDE_SOURCEMOD_EXTENSION_PROPER_H_
 #define _INCLUDE_SOURCEMOD_EXTENSION_PROPER_H_
 
+#include <filesystem>
 #include <string>
+#include <string_view>
+
+#include <stdlib.h>
+#include <string.h>
+
 #include <curl/curl.h>
 #include <jansson.h>
 #include <sm_stringhashmap.h>
-#include <stdlib.h>
-#include <string.h>
-#include <string_view>
 #include <uv.h>
+
 #include "smsdk_ext.h"
-#include <filesystem>
 
 // Use C++17 constexpr constants instead of preprocessor macros
 constexpr char SM_RIPEXT_CA_BUNDLE_PATH[] = "configs/ripext/ca-bundle.crt";
@@ -240,20 +243,19 @@ struct CurlContext {
 		delete static_cast<CurlContext *>(handle->data);
 	}
 
-	curl_socket_t socket;
 	uv_poll_t poll_handle;
+	curl_socket_t socket;
 	bool initialized = false;
 };
 
 struct HTTPResponse {
-	long status = 0;
-	json_t *data = nullptr;
-	Handle_t hndlData = BAD_HANDLE;
 	HTTPHeaderMap headers;
-
 	char *body = nullptr;
 	size_t size = 0;
 	size_t capacity = 0;
+	long status = 0;
+	json_t *data = nullptr;
+	Handle_t hndlData = BAD_HANDLE;
 };
 
 struct JSONObjectKeys {
