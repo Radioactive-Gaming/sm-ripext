@@ -168,31 +168,41 @@ bool HTTPRequestContext::InitCurl()
 		return false;
 	}
 
-	if (method.compare("POST") == 0)
+	switch (method.empty() ? '\0' : method[0])
 	{
-		// Pass pre-serialized body directly via CURLOPT_POSTFIELDS to avoid read-callback overhead
-		curl_easy_setopt(curl, CURLOPT_POST, 1L);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
-	}
-	else if (method.compare("PUT") == 0)
-	{
-		curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
-		curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(size));
-		curl_easy_setopt(curl, CURLOPT_READDATA, this);
-		curl_easy_setopt(curl, CURLOPT_READFUNCTION, &ReadRequestBody);
-	}
-	else if (method.compare("PATCH") == 0)
-	{
-		// Pass pre-serialized body directly via CURLOPT_POSTFIELDS for PATCH requests as well
-		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
-		curl_easy_setopt(curl, CURLOPT_POST, 1L);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
-	}
-	else if (method.compare("DELETE") == 0)
-	{
-		curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+		case 'P':
+			if (method == "POST")
+			{
+				// Pass the pre-serialized JSON buffer directly to libcurl via CURLOPT_POSTFIELDS
+				// instead of chunking through ReadRequestBody callbacks
+				curl_easy_setopt(curl, CURLOPT_POST, 1L);
+				curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
+				curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
+			}
+			else if (method == "PUT")
+			{
+				curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
+				curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(size));
+				curl_easy_setopt(curl, CURLOPT_READDATA, this);
+				curl_easy_setopt(curl, CURLOPT_READFUNCTION, &ReadRequestBody);
+			}
+			else if (method == "PATCH")
+			{
+				// Pass pre-serialized body directly via CURLOPT_POSTFIELDS for PATCH requests as well
+				curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+				curl_easy_setopt(curl, CURLOPT_POST, 1L);
+				curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
+				curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
+			}
+			break;
+		case 'D':
+			if (method == "DELETE")
+			{
+				curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+			}
+			break;
+		default:
+			break;
 	}
 
 	if (g_CurlShare != nullptr)
