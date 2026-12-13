@@ -45,6 +45,15 @@ constexpr size_t MAX_RESPONSE_BODY_SIZE = 16 * 1024 * 1024;
 extern uv_loop_t *g_Loop;
 extern CURLSH *g_CurlShare;
 
+enum class HTTPMethod : uint8_t
+{
+	Get,
+	Post,
+	Put,
+	Patch,
+	Delete
+};
+
 using HTTPHeaderMap = StringHashMap<std::string>;
 
 // Zero-wipe sensitive credential strings using volatile writes so the compiler cannot optimize the wipe away
@@ -371,31 +380,31 @@ public:
 	bool hasCaBundle = false;
 };
 
-class HTTPClientHandler : public IHandleTypeDispatch
+class HTTPClientHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class HTTPRequestHandler : public IHandleTypeDispatch
+class HTTPRequestHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class HTTPResponseHandler : public IHandleTypeDispatch
+class HTTPResponseHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class JSONHandler : public IHandleTypeDispatch
+class JSONHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);
 };
 
-class JSONObjectKeysHandler : public IHandleTypeDispatch
+class JSONObjectKeysHandler final : public IHandleTypeDispatch
 {
 public:
 	void OnHandleDestroy(HandleType_t type, void *object);

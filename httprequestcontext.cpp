@@ -123,19 +123,20 @@ static size_t ReceiveResponseHeader(char *buffer, size_t size, size_t nmemb, voi
 }
 
 // Construct member std::strings directly from std::string_view arguments
-HTTPRequestContext::HTTPRequestContext(std::string_view method, std::string_view url, json_t *data,
+HTTPRequestContext::HTTPRequestContext(HTTPMethod method, std::string_view url, json_t *data,
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 	long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
 	bool useBasicAuth, std::string_view username, std::string_view password)
-	: method(method), url(url), headers(headers), forward(forward), value(value),
+	: url(url), username(username), password(password),
+	headers(headers), forward(forward),
 	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout),
-	maxSendSpeed(maxSendSpeed), maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth),
-	username(username), password(password)
+	maxSendSpeed(maxSendSpeed), maxRecvSpeed(maxRecvSpeed),
+	value(value), method(method), useBasicAuth(useBasicAuth)
 {
 	if (data != nullptr)
 	{
 		body = json_dumps(data, JSON_COMPACT);
-		size = body ? strlen(body) : 0;
+		size = (body != nullptr) ? strlen(body) : 0;
 	}
 }
 
@@ -168,40 +169,32 @@ bool HTTPRequestContext::InitCurl()
 		return false;
 	}
 
-	switch (method.empty() ? '\0' : method[0])
+	switch (method)
 	{
-		case 'P':
-			if (method == "POST")
-			{
-				// Pass the pre-serialized JSON buffer directly to libcurl via CURLOPT_POSTFIELDS
-				// instead of chunking through ReadRequestBody callbacks
-				curl_easy_setopt(curl, CURLOPT_POST, 1L);
-				curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
-				curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
-			}
-			else if (method == "PUT")
-			{
-				curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
-				curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(size));
-				curl_easy_setopt(curl, CURLOPT_READDATA, this);
-				curl_easy_setopt(curl, CURLOPT_READFUNCTION, &ReadRequestBody);
-			}
-			else if (method == "PATCH")
-			{
-				// Pass pre-serialized body directly via CURLOPT_POSTFIELDS for PATCH requests as well
-				curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
-				curl_easy_setopt(curl, CURLOPT_POST, 1L);
-				curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
-				curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
-			}
+		case HTTPMethod::Get:
 			break;
-		case 'D':
-			if (method == "DELETE")
-			{
-				curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
-			}
+		case HTTPMethod::Post:
+			// Pass the pre-serialized JSON buffer directly to libcurl via CURLOPT_POSTFIELDS
+			// instead of chunking through ReadRequestBody callbacks
+			curl_easy_setopt(curl, CURLOPT_POST, 1L);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
 			break;
-		default:
+		case HTTPMethod::Put:
+			curl_easy_setopt(curl, CURLOPT_UPLOAD, 1L);
+			curl_easy_setopt(curl, CURLOPT_INFILESIZE_LARGE, static_cast<curl_off_t>(size));
+			curl_easy_setopt(curl, CURLOPT_READDATA, this);
+			curl_easy_setopt(curl, CURLOPT_READFUNCTION, &ReadRequestBody);
+			break;
+		case HTTPMethod::Patch:
+			// Pass pre-serialized body directly via CURLOPT_POSTFIELDS for PATCH requests as well
+			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
+			curl_easy_setopt(curl, CURLOPT_POST, 1L);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body != nullptr ? body : "");
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(size));
+			break;
+		case HTTPMethod::Delete:
+			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 			break;
 	}
 

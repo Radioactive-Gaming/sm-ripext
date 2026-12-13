@@ -34,7 +34,7 @@ public:
 
 	struct curl_slist *BuildHeaders(const char *acceptTypes, const char *contentType);
 
-	void Request(const char *method, const char *endpoint, json_t *data, IChangeableForward *forward, cell_t value);
+	void Request(HTTPMethod method, const char *endpoint, json_t *data, IChangeableForward *forward, cell_t value);
 	void DownloadFile(const char *endpoint, const char *path, IChangeableForward *forward, cell_t value);
 	void UploadFile(const char *endpoint, const char *path, IChangeableForward *forward, cell_t value);
 
@@ -59,10 +59,10 @@ private:
 	const std::string baseURL;
 	HTTPHeaderMap headers;
 	int connectTimeout = 10;
-	bool followLocation = true;
 	int timeout = 30;
 	int maxRecvSpeed = 0;
 	int maxSendSpeed = 0;
+	bool followLocation = true;
 };
 
 #endif // SM_RIPEXT_HTTPCLIENT_H_

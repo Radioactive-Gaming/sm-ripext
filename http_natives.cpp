@@ -239,7 +239,7 @@ static cell_t GetRequest(IPluginContext *pContext, const cell_t *params)
 
 	cell_t value = params[4];
 
-	client->Request("GET", endpoint, nullptr, forward, value);
+	client->Request(HTTPMethod::Get, endpoint, nullptr, forward, value);
 
 	return 1;
 }
@@ -278,7 +278,7 @@ static cell_t PostRequest(IPluginContext *pContext, const cell_t *params)
 
 	cell_t value = params[5];
 
-	client->Request("POST", endpoint, data, forward, value);
+	client->Request(HTTPMethod::Post, endpoint, data, forward, value);
 
 	return 1;
 }
@@ -317,7 +317,7 @@ static cell_t PutRequest(IPluginContext *pContext, const cell_t *params)
 
 	cell_t value = params[5];
 
-	client->Request("PUT", endpoint, data, forward, value);
+	client->Request(HTTPMethod::Put, endpoint, data, forward, value);
 
 	return 1;
 }
@@ -356,7 +356,7 @@ static cell_t PatchRequest(IPluginContext *pContext, const cell_t *params)
 
 	cell_t value = params[5];
 
-	client->Request("PATCH", endpoint, data, forward, value);
+	client->Request(HTTPMethod::Patch, endpoint, data, forward, value);
 
 	return 1;
 }
@@ -388,7 +388,7 @@ static cell_t DeleteRequest(IPluginContext *pContext, const cell_t *params)
 
 	cell_t value = params[4];
 
-	client->Request("DELETE", endpoint, nullptr, forward, value);
+	client->Request(HTTPMethod::Delete, endpoint, nullptr, forward, value);
 
 	return 1;
 }
@@ -798,7 +798,7 @@ static cell_t PerformGetRequest(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	request->Perform("GET", nullptr, forward, value);
+	request->Perform(HTTPMethod::Get, nullptr, forward, value);
 
 	handlesys->FreeHandle(params[1], &sec);
 
@@ -830,7 +830,7 @@ static cell_t PerformPostRequest(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	request->Perform("POST", data, forward, value);
+	request->Perform(HTTPMethod::Post, data, forward, value);
 
 	handlesys->FreeHandle(params[1], &sec);
 
@@ -862,7 +862,7 @@ static cell_t PerformPutRequest(IPluginContext *pContext, const cell_t *params)
 		return 0;
 	}
 
-	request->Perform("PUT", data, forward, value);
+	request->Perform(HTTPMethod::Put, data, forward, value);
 
 	handlesys->FreeHandle(params[1], &sec);
 
@@ -894,7 +894,7 @@ static cell_t PerformPatchRequest(IPluginContext *pContext, const cell_t *params
 		return 0;
 	}
 
-	request->Perform("PATCH", data, forward, value);
+	request->Perform(HTTPMethod::Patch, data, forward, value);
 
 	handlesys->FreeHandle(params[1], &sec);
 
@@ -920,7 +920,7 @@ static cell_t PerformDeleteRequest(IPluginContext *pContext, const cell_t *param
 		return 0;
 	}
 
-	request->Perform("DELETE", nullptr, forward, value);
+	request->Perform(HTTPMethod::Delete, nullptr, forward, value);
 
 	handlesys->FreeHandle(params[1], &sec);
 

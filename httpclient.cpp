@@ -83,12 +83,12 @@ struct curl_slist *HTTPClient::BuildHeaders(const char *acceptTypes, const char 
 	return headers;
 }
 
-void HTTPClient::Request(const char *method, const char *endpoint, json_t *data, IChangeableForward *forward, cell_t value)
+void HTTPClient::Request(HTTPMethod method, const char *endpoint, json_t *data, IChangeableForward *forward, cell_t value)
 {
 	// Pass std::string_view directly to BuildURL without allocating a temporary std::string
 	const std::string url = this->BuildURL(endpoint);
 	struct curl_slist *headers = this->BuildHeaders("application/json", "application/json");
-	HTTPRequestContext *context = new HTTPRequestContext(std::string(method), url, data, headers, forward, value,
+	HTTPRequestContext *context = new HTTPRequestContext(method, url, data, headers, forward, value,
 		this->connectTimeout, this->followLocation ? 5 : 0, this->timeout, this->maxSendSpeed, this->maxRecvSpeed, false, "", "");
 
 	g_RipExt.AddRequestToQueue(context);

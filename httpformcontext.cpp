@@ -115,11 +115,12 @@ HTTPFormContext::HTTPFormContext(std::string_view url, std::string_view formData
 	struct curl_slist *headers, IChangeableForward *forward, cell_t value,
 	long connectTimeout, long maxRedirects, long timeout, curl_off_t maxSendSpeed, curl_off_t maxRecvSpeed,
 	bool useBasicAuth, std::string_view username, std::string_view password)
-	: url(url), formData(formData), headers(headers), forward(forward), value(value),
-	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout), maxSendSpeed(maxSendSpeed),
-	maxRecvSpeed(maxRecvSpeed), useBasicAuth(useBasicAuth), username(username), password(password)
-{
-}
+	: url(url), formData(formData), username(username), password(password),
+	headers(headers), forward(forward),
+	connectTimeout(connectTimeout), maxRedirects(maxRedirects), timeout(timeout),
+	maxSendSpeed(maxSendSpeed), maxRecvSpeed(maxRecvSpeed),
+	value(value), useBasicAuth(useBasicAuth)
+{}
 
 HTTPFormContext::~HTTPFormContext()
 {

@@ -31,7 +31,7 @@ public:
 	HTTPRequest(std::string_view url);
 	~HTTPRequest();
 
-	void Perform(const char *method, json_t *data, IChangeableForward *forward, cell_t value);
+	void Perform(HTTPMethod method, json_t *data, IChangeableForward *forward, cell_t value);
 	void DownloadFile(const char *path, IChangeableForward *forward, cell_t value);
 	void UploadFile(const char *path, IChangeableForward *forward, cell_t value);
 	void PostForm(IChangeableForward *forward, cell_t value);
@@ -68,7 +68,6 @@ private:
 	std::string query;
 	std::string formData;
 	HTTPHeaderMap headers;
-	bool useBasicAuth = false;
 	std::string username;
 	std::string password;
 	int connectTimeout = 10;
@@ -76,6 +75,7 @@ private:
 	int maxRecvSpeed = 0;
 	int maxSendSpeed = 0;
 	int timeout = 30;
+	bool useBasicAuth = false;
 };
 
 #endif // SM_RIPEXT_HTTPREQUEST_H_

@@ -38,10 +38,13 @@ HTTPRequest::~HTTPRequest()
 	SecureClearHeaderMap(headers);
 }
 
-void HTTPRequest::Perform(const char *method, json_t *data, IChangeableForward *forward, cell_t value)
+void HTTPRequest::Perform(HTTPMethod method, json_t *data, IChangeableForward *forward, cell_t value)
 {
-	HTTPRequestContext *context = new HTTPRequestContext(method, BuildURL(), data, BuildHeaders(), forward, value,
-		connectTimeout, maxRedirects, timeout, maxSendSpeed, maxRecvSpeed, useBasicAuth, username, password);
+	const std::string fullUrl = this->BuildURL();
+	struct curl_slist *requestHeaders = this->BuildHeaders();
+	HTTPRequestContext *context = new HTTPRequestContext(method, fullUrl, data, requestHeaders, forward, value,
+		this->connectTimeout, this->maxRedirects, this->timeout, this->maxSendSpeed, this->maxRecvSpeed,
+		this->useBasicAuth, this->username, this->password);
 
 	g_RipExt.AddRequestToQueue(context);
 }
